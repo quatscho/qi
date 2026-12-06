@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.83 (2026)
+ * Version: 1.1.84 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -37,7 +37,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.83"
+#define VERSION "1.1.84"
 /* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
 #define LONG_LINE_NOTE " (long lines: first 511 bytes)"
 
@@ -493,8 +493,8 @@ static void remove_line_at(int i) {
 
 #define PATH_CAND_MAX 128
 #define PATH_NAME_MAX 256
-/* A candidate is a name, room for the '/' that marks a directory and the NUL. */
-#define PATH_CAND_LEN (PATH_NAME_MAX + 2)
+/* A candidate is a name, the '/' that marks a directory and the NUL. */
+#define PATH_CAND_LEN (PATH_NAME_MAX + 1)
 
 static char path_cands[PATH_CAND_MAX][PATH_CAND_LEN];
 static int path_cands_visible = 0;
@@ -566,15 +566,13 @@ static int collect_path_cands(const char *dir, const char *name) {
         size_t nmlen = strlen(nm);
         if (nmlen >= PATH_NAME_MAX) continue; /* longer than any prompt holds */
 
-        /* Joined by hand, not by snprintf: d_name is 256 bytes on Linux and
-         * 1024 on macOS, so a format string cannot be proved to fit by the
-         * compiler, while these lengths are checked here.  Every byte of an
-         * expanded directory and a name fits, so a path handed to stat() is
-         * never cut short. */
-        char full[PATH_NAME_MAX * 3];
+        /* Joined by hand rather than with a format string: d_name is 256
+         * bytes on Linux and 1024 on macOS, so no %s argument can be proved
+         * to fit.  This is the expanded directory plus a name and its NUL, so
+         * nothing is cut short before stat() sees it. */
+        char full[sizeof(real) + PATH_NAME_MAX];
         struct stat st;
         size_t rlen = strlen(real);
-        if (rlen + nmlen + 1 > sizeof(full)) continue;
         memcpy(full, real, rlen);
         memcpy(full + rlen, nm, nmlen + 1);
         int is_dir = (stat(full, &st) == 0 && S_ISDIR(st.st_mode));
