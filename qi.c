@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.69 (2026)
+ * Version: 1.1.70 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -36,7 +36,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.69"
+#define VERSION "1.1.70"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -385,16 +385,17 @@ static void free_op(UndoOp *op) {
     }
 }
 
-/* What an operation holds: the lines it copied, their pointer array and the
- * record itself. */
-static size_t op_bytes(const UndoOp *op) {
-    size_t n = sizeof(UndoOp);
-    if (op->bulk_lines) {
-        n += (size_t)op->bulk_count * sizeof(char *);
-        for (int i = 0; i < op->bulk_count; i++)
-            n += strlen(op->bulk_lines[i]) + 1;
-    }
+/* What it costs to hold count lines: the record, their pointers and the text. */
+static size_t lines_bytes(char **l, int count) {
+    size_t n = sizeof(UndoOp) + (size_t)count * sizeof(char *);
+    for (int i = 0; i < count; i++) n += strlen(l[i]) + 1;
     return n;
+}
+
+/* What an operation holds. */
+static size_t op_bytes(const UndoOp *op) {
+    return op->bulk_lines ? lines_bytes(op->bulk_lines, op->bulk_count)
+                          : sizeof(UndoOp);
 }
 
 /* Free an operation and take it off its ring's byte count. */
@@ -520,11 +521,7 @@ static void op_from_buffer(UndoOp *op, int saved_ln, int saved_cx) {
 }
 
 /* What a snapshot of the whole buffer would cost, without building it. */
-static size_t snapshot_bytes(void) {
-    size_t n = sizeof(UndoOp) + (size_t)line_count * sizeof(char *);
-    for (int i = 0; i < line_count; i++) n += strlen(lines[i]) + 1;
-    return n;
-}
+static size_t snapshot_bytes(void) { return lines_bytes(lines, line_count); }
 
 static void push_redo_snapshot(int saved_ln, int saved_cx) {
     /* A snapshot larger than the whole budget can never be kept: it would be
@@ -621,14 +618,13 @@ void redo_op(void) {
     if (redo_top < 0) { snprintf(status_msg, sizeof(status_msg), "Nothing to redo!"); return; }
     UndoOp *op = &redo_buf[redo_top];
 
-    /* Record the state redo is about to replace, so undo can come back to it,
-     * unless it could never fit the budget (see push_redo_snapshot()).
-     * push_undo_raw() keeps the rest of the redo history intact and runs after
-     * the redo is applied: trim_history() can evict from the redo ring, which
-     * would move the entry `op` points at. */
-    UndoOp back = {0};
-    if (snapshot_bytes() <= UNDO_BUDGET_BYTES)
-        op_from_buffer(&back, current_line, cursor_x);
+    /* Record the state redo is about to replace, so undo can come back to it.
+     * Unlike a redo snapshot this one is not necessarily dropped: it can end up
+     * the only entry left.  push_undo_raw() keeps the rest of the redo history
+     * intact and runs after the redo is applied: trim_history() can evict from
+     * the redo ring, which would move the entry `op` points at. */
+    UndoOp back;
+    op_from_buffer(&back, current_line, cursor_x);
 
     int bs = op->bulk_start, bc = op->bulk_count;
     while (line_count > bs) remove_line_at(line_count - 1);
