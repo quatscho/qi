@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.71 (2026)
+ * Version: 1.1.73 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -36,7 +36,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.71"
+#define VERSION "1.1.73"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -121,6 +121,21 @@ static int sel_active    = 0;
 static int sel_line      = -1;
 static int sel_start_col = 0;
 static int sel_end_col   = 0;
+
+/* Search highlighting: the hits from the last Ctrl+F or Ctrl+R, so the buffer
+ * shows them while stepping through. Every hit is find_hit_len bytes long (the
+ * query's length); find_hit_current is the one drawn strongest. */
+#define MAX_FIND_HITS 500
+static struct { int line, col; } find_hits[MAX_FIND_HITS];
+static int find_hit_len = 0;
+static int find_hit_count = 0;
+static int find_hit_current = -1;
+
+static void clear_find_hits(void) {
+    find_hit_len = 0;
+    find_hit_count = 0;
+    find_hit_current = -1;
+}
 
 static UndoOp *undo_buf = NULL;
 static int undo_head = 0;
@@ -451,6 +466,7 @@ static void push_undo_raw(UndoOp *op) {
 
 /* A new edit makes any pending redo history unreachable. */
 static void push_undo(UndoOp *op) {
+    clear_find_hits();
     redo_clear();
     push_undo_raw(op);
 }
@@ -610,6 +626,7 @@ void undo(void) {
     undo_count--;
 
     is_modified = 1;
+    clear_find_hits();
     snprintf(status_msg, sizeof(status_msg), "Undo performed.");
 }
 
@@ -647,6 +664,7 @@ void redo_op(void) {
     redo_top--;
     if (back.bulk_lines) push_undo_raw(&back);
     is_modified = 1;
+    clear_find_hits();
     snprintf(status_msg, sizeof(status_msg), "Redo performed.");
 }
 
@@ -655,6 +673,7 @@ void load_file(const char *filename) {
     for (int i = 0; i < undo_count; i++) free_op(&undo_buf[(undo_head + i) % UNDO_CAP]);
     undo_head = 0; undo_count = 0; undo_bytes = 0;
     redo_clear();
+    clear_find_hits();
 
     char swp_filename[256];
     snprintf(swp_filename, sizeof(swp_filename), ".%s.swp", filename);
@@ -965,6 +984,8 @@ void draw_screen(void) {
         }
 
         int span_idx = 0;
+        int fh = 0;   /* advances through the search hits on this line */
+        while (fh < find_hit_count && find_hits[fh].line < file_line_index) fh++;
         int j = 0;
         while (j < len) {
             if (current_phys_col >= wrap_col) {
@@ -1003,6 +1024,24 @@ void draw_screen(void) {
                 attron(COLOR_PAIR(PAIR_SELECT));
                 for (int b = 0; b < clen; b++) printw("%c", line[j + b]);
                 attroff(COLOR_PAIR(PAIR_SELECT));
+                current_phys_col += cw;
+                j += clen;
+                continue;
+            }
+
+            /* Search matches; the current one is drawn strongest. Hits come in
+             * order, so one comparison per character is enough. */
+            while (fh < find_hit_count && find_hits[fh].line == file_line_index &&
+                   j >= find_hits[fh].col + find_hit_len) fh++;
+            if (fh < find_hit_count && find_hits[fh].line == file_line_index &&
+                j >= find_hits[fh].col) {
+                int cur = (fh == find_hit_current);
+                int fpair = cur ? PAIR_FIND_CUR : PAIR_FIND;
+                attron(COLOR_PAIR(fpair));
+                if (cur) attron(A_BOLD);
+                for (int b = 0; b < clen; b++) printw("%c", line[j + b]);
+                if (cur) attroff(A_BOLD);
+                attroff(COLOR_PAIR(fpair));
                 current_phys_col += cw;
                 j += clen;
                 continue;
@@ -1102,72 +1141,83 @@ void draw_screen(void) {
 }
 
 /* ---------- Text Search & Replace ---------- */
-void find_text(void) {
-    char search_str[128];
-    if (!prompt_input("Find: ", search_str, sizeof(search_str), 0)) return;
+/* Collect the case-insensitive hits for query into find_hits, in line then
+ * column order - the order the highlighter walks them. */
+static void collect_find_hits(const char *query) {
+    clear_find_hits();
+    int qlen = (int)strlen(query);
+    if (qlen == 0 || qlen > 127) return;
+    find_hit_len = qlen;
 
-    struct { int line; int col; } matches[500];
-    int match_count = 0, current_match_idx = 0;
+    char lower_search[128];
+    for (int j = 0; j < qlen; j++)
+        lower_search[j] = tolower((unsigned char)query[j]);
+    lower_search[qlen] = '\0';
 
-    for (int i = 0; i < line_count; i++) {
-        char lower_line[MAX_LINE_LEN], lower_search[128];
-        int ll = strlen(lines[i]);
+    for (int i = 0; i < line_count && find_hit_count < MAX_FIND_HITS; i++) {
+        char lower_line[MAX_LINE_LEN];
+        int ll = (int)strlen(lines[i]);
         if (ll >= MAX_LINE_LEN) ll = MAX_LINE_LEN - 1;
         for (int j = 0; j < ll; j++)
             lower_line[j] = tolower((unsigned char)lines[i][j]);
         lower_line[ll] = '\0';
-        int sl = strlen(search_str);
-        for (int j = 0; j < sl && j < 127; j++)
-            lower_search[j] = tolower((unsigned char)search_str[j]);
-        lower_search[sl] = '\0';
         char *ptr = lower_line;
         while ((ptr = strstr(ptr, lower_search)) != NULL) {
-            if (match_count < 500) {
-                matches[match_count].line = i;
-                matches[match_count].col = (int)(ptr - lower_line);
-                match_count++;
-            }
+            if (find_hit_count == MAX_FIND_HITS) break;
+            find_hits[find_hit_count].line = i;
+            find_hits[find_hit_count].col = (int)(ptr - lower_line);
+            find_hit_count++;
             ptr++;
         }
     }
+}
 
-    if (match_count == 0) {
+void find_text(void) {
+    char search_str[128];
+    if (!prompt_input("Find: ", search_str, sizeof(search_str), 0)) return;
+
+    collect_find_hits(search_str);
+    if (find_hit_count == 0) {
         snprintf(status_msg, sizeof(status_msg), "No matches found for '%s'.", search_str);
         return;
     }
 
-    int start_idx = 0;
-    for (int k = 0; k < match_count; k++) {
-        if (matches[k].line > current_line ||
-           (matches[k].line == current_line && matches[k].col >= cursor_x)) {
-            start_idx = k;
+    int idx = 0;
+    for (int k = 0; k < find_hit_count; k++) {
+        if (find_hits[k].line > current_line ||
+           (find_hits[k].line == current_line && find_hits[k].col >= cursor_x)) {
+            idx = k;
             break;
         }
     }
-    current_match_idx = start_idx;
 
     while (1) {
-        current_line = matches[current_match_idx].line;
-        cursor_x = matches[current_match_idx].col;
+        find_hit_current = idx;
+        current_line = find_hits[idx].line;
+        cursor_x = find_hits[idx].col;
         center_viewport();
 
-        draw_screen();
         snprintf(status_msg, sizeof(status_msg),
                  "Match %d of %d [Next: Right/Down | Prev: Left/Up | Enter: Done]",
-                 current_match_idx + 1, match_count);
+                 idx + 1, find_hit_count);
         draw_screen();
 
         int ch = getch();
         if (ch == 10 || ch == 13) {
+            /* Keep the accepted match marked and drop the others. */
+            find_hits[0] = find_hits[idx];
+            find_hit_count = 1;
+            find_hit_current = 0;
             snprintf(status_msg, sizeof(status_msg), "Found match at line %d.", current_line + 1);
             break;
         } else if (ch == 27) {
+            clear_find_hits();
             status_msg[0] = '\0';
             break;
         } else if (ch == KEY_RIGHT || ch == KEY_DOWN) {
-            current_match_idx = (current_match_idx + 1) % match_count;
+            idx = (idx + 1) % find_hit_count;
         } else if (ch == KEY_LEFT || ch == KEY_UP) {
-            current_match_idx = (current_match_idx - 1 + match_count) % match_count;
+            idx = (idx - 1 + find_hit_count) % find_hit_count;
         }
     }
 }
@@ -1187,6 +1237,10 @@ void replace_text(void) {
     int replace_all = 0;
 
     save_undo_state_batch(0, line_count);
+
+    /* The highlighting Ctrl+F uses: every remaining match is painted, and the
+     * one being asked about is the current (stronger) one. */
+    collect_find_hits(search_str);
 
     for (int i = 0; i < line_count; i++) {
         if (!lines[i]) continue;
@@ -1227,7 +1281,12 @@ void replace_text(void) {
                     cursor_x = orig_idx;
                     center_viewport();
 
-                    draw_screen();
+                    find_hit_current = -1;
+                    for (int h = 0; h < find_hit_count; h++)
+                        if (find_hits[h].line == i && find_hits[h].col == orig_idx) {
+                            find_hit_current = h;
+                            break;
+                        }
                     snprintf(status_msg, sizeof(status_msg),
                              "Replace match at Ln %d, Col %d? [y]es / [n]o / [a]ll / [q]uit",
                              current_line + 1, cursor_x + 1);
@@ -1240,6 +1299,7 @@ void replace_text(void) {
                         do_replace = 1;
                         replace_all = 1;
                     } else if (confirm == 'q' || confirm == 'Q' || confirm == 27) {
+                        clear_find_hits();
                         snprintf(status_msg, sizeof(status_msg),
                                  "Replacement cancelled. Replaced %d occurrence(s).", replacements);
                         return;
@@ -1275,6 +1335,14 @@ void replace_text(void) {
             lines[i] = strdup(buffer);
             is_modified = 1;
         }
+
+        /* The line is settled: its hits no longer describe the text. Every line
+         * is visited, so this empties the list by the time the loop ends. */
+        int keep = 0;
+        for (int h = 0; h < find_hit_count; h++)
+            if (find_hits[h].line != i) find_hits[keep++] = find_hits[h];
+        find_hit_count = keep;
+        find_hit_current = -1;
     }
 
     snprintf(status_msg, sizeof(status_msg), "Replaced %d occurrence(s).", replacements);

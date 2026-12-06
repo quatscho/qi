@@ -14,7 +14,9 @@ typedef enum {
     PAIR_YELLOW_ALT = 6, /* Alternate accent */
     PAIR_MATCH      = 7, /* Bracket matching highlight */
     PAIR_BLUE       = 8, /* Auxiliary UI elements */
-    PAIR_SELECT     = 9  /* Mouse double/triple-click selection highlight */
+    PAIR_SELECT     = 9, /* Mouse double/triple-click selection highlight */
+    PAIR_FIND       = 10, /* Search matches */
+    PAIR_FIND_CUR   = 11  /* The match being stepped to, or the one accepted */
 } QiColorPair;
 
 /* Initialize ncurses colors and color pairs */

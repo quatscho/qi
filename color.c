@@ -15,4 +15,6 @@ void colors_init(void) {
     init_pair(PAIR_MATCH,      COLOR_BLACK,   COLOR_YELLOW);
     init_pair(PAIR_BLUE,       COLOR_BLUE,    COLOR_BLACK);
     init_pair(PAIR_SELECT,     COLOR_BLACK,   COLOR_WHITE);
+    init_pair(PAIR_FIND,       COLOR_BLACK,   COLOR_CYAN);
+    init_pair(PAIR_FIND_CUR,   COLOR_BLACK,   COLOR_YELLOW);
 }
