@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.66 (2026)
+ * Version: 1.1.67 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -35,7 +35,7 @@
 #define CTRL_KEY(k) ((k) & 0x1f)
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.66"
+#define VERSION "1.1.67"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
