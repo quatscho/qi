@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.75 (2026)
+ * Version: 1.1.76 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -37,7 +37,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.75"
+#define VERSION "1.1.76"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -131,11 +131,17 @@ static struct { int line, col; } find_hits[MAX_FIND_HITS];
 static int find_hit_len = 0;
 static int find_hit_count = 0;
 static int find_hit_current = -1;
+/* Set when a scan could not cover the file: the hit list filled, or a line was
+ * too long to search whole. */
+static int find_hits_capped = 0;
+static int find_scan_truncated = 0;
 
 static void clear_find_hits(void) {
     find_hit_len = 0;
     find_hit_count = 0;
     find_hit_current = -1;
+    find_hits_capped = 0;
+    find_scan_truncated = 0;
 }
 
 static UndoOp *undo_buf = NULL;
@@ -1321,22 +1327,32 @@ static void collect_find_hits(const char *query) {
         lower_search[j] = tolower((unsigned char)query[j]);
     lower_search[qlen] = '\0';
 
-    for (int i = 0; i < line_count && find_hit_count < MAX_FIND_HITS; i++) {
+    int i = 0;
+    for (; i < line_count && find_hit_count < MAX_FIND_HITS; i++) {
         char lower_line[MAX_LINE_LEN];
         int ll = (int)strlen(lines[i]);
-        if (ll >= MAX_LINE_LEN) ll = MAX_LINE_LEN - 1;
+        if (ll >= MAX_LINE_LEN) {
+            ll = MAX_LINE_LEN - 1;
+            find_scan_truncated = 1;
+        }
         for (int j = 0; j < ll; j++)
             lower_line[j] = tolower((unsigned char)lines[i][j]);
         lower_line[ll] = '\0';
         char *ptr = lower_line;
         while ((ptr = strstr(ptr, lower_search)) != NULL) {
-            if (find_hit_count == MAX_FIND_HITS) break;
+            if (find_hit_count == MAX_FIND_HITS) {
+                find_hits_capped = 1;
+                break;
+            }
             find_hits[find_hit_count].line = i;
             find_hits[find_hit_count].col = (int)(ptr - lower_line);
             find_hit_count++;
             ptr++;
         }
     }
+
+    /* A full list with lines unread means the scan stopped short. */
+    if (find_hit_count == MAX_FIND_HITS && i < line_count) find_hits_capped = 1;
 }
 
 void find_text(void) {
@@ -1345,7 +1361,11 @@ void find_text(void) {
 
     collect_find_hits(search_str);
     if (find_hit_count == 0) {
-        snprintf(status_msg, sizeof(status_msg), "No matches found for '%s'.", search_str);
+        snprintf(status_msg, sizeof(status_msg), "No matches found for '%s'.%s",
+                 search_str,
+                 find_scan_truncated
+                     ? " Long lines: only the first 511 bytes were searched."
+                     : "");
         return;
     }
 
@@ -1364,9 +1384,11 @@ void find_text(void) {
         cursor_x = find_hits[idx].col;
         center_viewport();
 
+        /* What the scan missed comes before the key hints, which may clip. */
         snprintf(status_msg, sizeof(status_msg),
-                 "Match %d of %d [Next: Right/Down | Prev: Left/Up | Enter: Done]",
-                 idx + 1, find_hit_count);
+                 "Match %d of %d%s%s [Next: Right/Down | Prev: Left/Up | Enter: Done]",
+                 idx + 1, find_hit_count, find_hits_capped ? "+" : "",
+                 find_scan_truncated ? " (long lines: first 511 bytes)" : "");
         draw_screen();
 
         int ch = getch();
@@ -2239,6 +2261,7 @@ void show_help_window(void) {
         { "Ctrl+S",        "Save file",                  0 },
         { "Alt/Opt+S",     "Save As",                    0 },
         { "Ctrl+O",        "Open file",                  0 },
+        { "Tab",           "Complete paths in prompts",  0 },
         { "Ctrl+Q",        "Quit",                       0 },
         { "",              "",                            0 },
         { "SEARCH",        NULL,                         1 },
