@@ -576,8 +576,6 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
     /* --- C / C++ --- */
     /* block-comment state carried in from syntax_scan */
     int inside_block = (in_block && line_idx < in_block_cap) ? in_block[line_idx] : 0;
-    int in_str  = 0;
-    int in_chr  = 0;
 
     /* leading whitespace  always normal */
     int j = 0;
@@ -601,7 +599,7 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
 
     for (; j < len; j++) {
         /* block comment open */
-        if (!in_str && !in_chr && line[j]=='/' && j+1<len && line[j+1]=='*') {
+        if (line[j]=='/' && j+1<len && line[j+1]=='*') {
             int s = j;
             j += 2;
             while (j < len) {
@@ -612,18 +610,18 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
             j--; continue;
         }
         /* line comment */
-        if (!in_str && !in_chr && line[j]=='/' && j+1<len && line[j+1]=='/') {
+        if (line[j]=='/' && j+1<len && line[j+1]=='/') {
             n = add_span(spans, n, j, len, TOK_COMMENT);
             return n;
         }
         /* char literal */
-        if (!in_str && line[j]=='\'') {
+        if (line[j]=='\'') {
             int s=j; j++;
             while(j<len){if(line[j]=='\\'){j+=2;continue;}if(line[j]=='\''){j++;break;}j++;}
             n=add_span(spans,n,s,j,TOK_STRING); j--; continue;
         }
         /* string literal */
-        if (!in_chr && line[j]=='"') {
+        if (line[j]=='"') {
             int s=j; j++;
             while(j<len){if(line[j]=='\\'){j+=2;continue;}if(line[j]=='"'){j++;break;}j++;}
             n=add_span(spans,n,s,j,TOK_STRING); j--; continue;
@@ -633,7 +631,6 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
         if(match_keyword(line,j,len,kw_c,&kl)){
             n=add_span(spans,n,j,j+kl,TOK_KEYWORD); j+=kl-1; continue;
         }
-        (void)in_str; (void)in_chr;
     }
     return n;
 }

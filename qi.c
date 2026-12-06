@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.55 (2026)
+ * Version: 1.1.56 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -33,9 +33,8 @@
 
 #define MAX_LINE_LEN 512
 #define CTRL_KEY(k) ((k) & 0x1f)
-#define MAX_UNDO 500
-#define UNDO_CAP MAX_UNDO
-#define VERSION "1.1.55"
+#define UNDO_CAP 500    /* undo/redo ring-buffer capacity */
+#define VERSION "1.1.56"
 
 /* Define keycodes for ALT/OPT key combos */
 #ifndef KEY_ALT_S
@@ -74,7 +73,6 @@ typedef struct {
     char **bulk_lines;  /* heap-allocated array of heap strings   */
     int    bulk_start;
     int    bulk_count;
-    int    bulk_total;  /* total line_count at snapshot time      */
     int    saved_line;  /* cursor state before operation          */
     int    saved_col;
 } UndoOp;
@@ -93,8 +91,6 @@ char status_msg[1024] = "";
 int is_modified = 0;
 int mod_count = 0;
 int overwrite_mode = 0;
-clock_t last_char_time = 0;
-int in_paste_stream = 0;
 static int is_pasting = 0;
 static int read_only_mode = 0;
 int create_backup = 0;
@@ -141,6 +137,49 @@ static void fatal_signal_handler(int sig) {
     got_fatal_signal = 1;
 }
 
+/* ---------- Viewport / Layout Helpers ---------- */
+/* Digits needed to print the highest line number in the gutter. */
+static int line_digits(void) {
+    int digits = 1, n = line_count;
+    while (n >= 10) { n /= 10; digits++; }
+    return digits;
+}
+
+/* Gutter width in columns: line-number digits plus " | ", or 0 if hidden. */
+static int gutter_cols(void) {
+    return gutter_visible ? (line_digits() + 3) : 0;
+}
+
+/* Usable text columns between the gutter and the last screen column. */
+static int text_cols(void) {
+    return COLS - 1 - gutter_cols();
+}
+
+/* Rows available for the text area (header, separator, status bar and
+ * last row occupy the other four). */
+static int visible_rows(void) {
+    return LINES - 4;
+}
+
+static void clamp_cursor_x(void) {
+    int len = (int)strlen(lines[current_line]);
+    if (cursor_x > len) cursor_x = len;
+}
+
+/* Keep scroll_y inside [0, line_count - visible_rows()]. */
+static void clamp_scroll(void) {
+    if (scroll_y > line_count - visible_rows()) scroll_y = line_count - visible_rows();
+    if (scroll_y < 0) scroll_y = 0;
+}
+
+/* Scroll so the cursor line sits in the middle of the text area. */
+static void center_viewport(void) {
+    scroll_y = current_line - (visible_rows() / 2);
+    if (scroll_y < 0) scroll_y = 0;
+    if (scroll_y > line_count - visible_rows()) scroll_y = line_count - visible_rows();
+    if (scroll_y < 0) scroll_y = 0;
+}
+
 /* ---------- Line Swapping Feature ---------- */
 static void swap_line_up(void) {
     if (read_only_mode) {
@@ -158,8 +197,7 @@ static void swap_line_up(void) {
     current_line--;
     is_modified = 1;
 
-    int len = (int)strlen(lines[current_line]);
-    if (cursor_x > len) cursor_x = len;
+    clamp_cursor_x();
 
     if (current_line < scroll_y) scroll_y = current_line;
 }
@@ -180,8 +218,7 @@ static void swap_line_down(void) {
     current_line++;
     is_modified = 1;
 
-    int len = (int)strlen(lines[current_line]);
-    if (cursor_x > len) cursor_x = len;
+    clamp_cursor_x();
 
     int max_displayable_lines = LINES - 4;
     if (current_line >= scroll_y + max_displayable_lines) {
@@ -242,6 +279,14 @@ static int ensure_capacity(int need) {
 static char *xstrdup(const char *s) {
     char *p = strdup(s);
     return p ? p : strdup("");
+}
+
+/* Guarantee at least one (blank) line so rendering never dereferences NULL. */
+static void ensure_one_line(void) {
+    if (line_count > 0) return;
+    ensure_capacity(1);
+    lines[0] = xstrdup("");
+    line_count = 1;
 }
 
 static void set_line(int i, const char *s) {
@@ -319,7 +364,7 @@ static int prompt_input(const char *prompt, char *buf, size_t buf_size, int digi
 
 /* ---------- Undo / Redo System ---------- */
 static void free_op(UndoOp *op) {
-    if ((op->type == OP_BULK || op->type == OP_LINE_JOIN) && op->bulk_lines) {
+    if (op->bulk_lines) {
         for (int i = 0; i < op->bulk_count; i++) free(op->bulk_lines[i]);
         free(op->bulk_lines);
         op->bulk_lines = NULL;
@@ -377,7 +422,6 @@ static void record_bulk(int start, int count) {
     op.type = OP_BULK;
     op.bulk_start = start;
     op.bulk_count = count;
-    op.bulk_total = line_count;
     op.bulk_lines = malloc(count * sizeof(char *));
     if (!op.bulk_lines) return;
     for (int i = 0; i < count; i++)
@@ -401,7 +445,6 @@ static void push_redo_snapshot(int saved_ln, int saved_cx) {
     r->type       = OP_BULK;
     r->bulk_start = 0;
     r->bulk_count = line_count;
-    r->bulk_total = line_count;
     r->saved_line = saved_ln;
     r->saved_col  = saved_cx;
     r->bulk_lines = malloc(line_count * sizeof(char *));
@@ -470,7 +513,7 @@ void undo(void) {
             lines[line_count] = xstrdup(op->bulk_lines[i]);
             line_count++;
         }
-        if (line_count == 0) { ensure_capacity(1); lines[0] = xstrdup(""); line_count = 1; }
+        ensure_one_line();
         break;
     }
     }
@@ -479,8 +522,7 @@ void undo(void) {
     cursor_x    = op->saved_col;
     if (current_line >= line_count) current_line = line_count - 1;
     if (current_line < 0) current_line = 0;
-    int clen = (int)strlen(lines[current_line]);
-    if (cursor_x > clen) cursor_x = clen;
+    clamp_cursor_x();
 
     free_op(op);
     undo_count--;
@@ -503,14 +545,13 @@ void redo_op(void) {
             line_count++;
         }
     }
-    if (line_count == 0) { ensure_capacity(1); lines[0] = xstrdup(""); line_count = 1; }
+    ensure_one_line();
 
     current_line = op->saved_line;
     cursor_x    = op->saved_col;
     if (current_line >= line_count) current_line = line_count - 1;
     if (current_line < 0) current_line = 0;
-    int clen2 = (int)strlen(lines[current_line]);
-    if (cursor_x > clen2) cursor_x = clen2;
+    clamp_cursor_x();
 
     free_op(op);
     redo_top--;
@@ -562,18 +603,12 @@ void load_file(const char *filename) {
         }
         free(buf);
         fclose(fp);
-        if (line_count == 0) {
-            ensure_capacity(1);
-            lines[0] = xstrdup("");
-            line_count = 1;
-        }
+        ensure_one_line();
         strncpy(current_filename, filename, sizeof(current_filename) - 1);
         scroll_y = 0; current_line = 0; cursor_x = 0; is_modified = 0;
     } else {
         strncpy(current_filename, filename, sizeof(current_filename) - 1);
-        ensure_capacity(1);
-        lines[0] = xstrdup("");
-        line_count = 1;
+        ensure_one_line();
         is_modified = 0;
     }
 
@@ -788,9 +823,8 @@ void draw_screen(void) {
     int wrap_col = COLS - 1;
     int file_line_index = scroll_y;
 
-    int gutter_digits = 1;
-    { int tmp = line_count; while (tmp >= 10) { tmp /= 10; gutter_digits++; } }
-    int gutter_width = gutter_visible ? (gutter_digits + 3) : 0;
+    int gutter_digits = line_digits();
+    int gutter_width = gutter_cols();
 
     while (physical_row < 2 + max_displayable_lines && file_line_index < line_count) {
         move(physical_row, 0); clrtoeol();
@@ -939,8 +973,7 @@ void draw_screen(void) {
         mvprintw(LINES - 1, 0, "%.*s", COLS - 1, status_msg);
         attroff(COLOR_PAIR(PAIR_YELLOW));
     } else {
-        int gd_s = 1; { int tmp = line_count; while (tmp >= 10) { tmp /= 10; gd_s++; } }
-        int tw_s = COLS - 1 - (gd_s + 3);
+        int tw_s = COLS - 1 - (line_digits() + 3);
         int vis_col = (tw_s > 0) ? (cursor_x % tw_s) + 1 : cursor_x + 1;
 
         move(LINES -1, 0);
@@ -974,9 +1007,8 @@ void draw_screen(void) {
         }
     }
 
-    int gd2 = 1; { int tmp = line_count; while (tmp >= 10) { tmp /= 10; gd2++; } }
-    int gw2 = gutter_visible ? (gd2 + 3) : 0;
-    int text_width2 = COLS - 1 - gw2;
+    int gw2 = gutter_cols();
+    int text_width2 = text_cols();
     int cursor_physical_row = 2;
     for (int i = scroll_y; i < current_line; i++) {
         int l_dw = utf8_display_width(lines[i]);
@@ -1040,11 +1072,7 @@ void find_text(void) {
     while (1) {
         current_line = matches[current_match_idx].line;
         cursor_x = matches[current_match_idx].col;
-        int max_displayable_lines = LINES - 4;
-        scroll_y = current_line - (max_displayable_lines / 2);
-        if (scroll_y < 0) scroll_y = 0;
-        if (scroll_y > line_count - max_displayable_lines) scroll_y = line_count - max_displayable_lines;
-        if (scroll_y < 0) scroll_y = 0;
+        center_viewport();
 
         draw_screen();
         snprintf(status_msg, sizeof(status_msg),
@@ -1120,12 +1148,7 @@ void replace_text(void) {
                 } else {
                     current_line = i;
                     cursor_x = orig_idx;
-                    int max_displayable_lines = LINES - 4;
-                    scroll_y = current_line - (max_displayable_lines / 2);
-                    if (scroll_y < 0) scroll_y = 0;
-                    if (scroll_y > line_count - max_displayable_lines)
-                        scroll_y = line_count - max_displayable_lines;
-                    if (scroll_y < 0) scroll_y = 0;
+                    center_viewport();
 
                     draw_screen();
                     snprintf(status_msg, sizeof(status_msg),
@@ -1191,11 +1214,7 @@ void goto_line(void) {
         return;
     }
     current_line = target - 1; cursor_x = 0;
-    int max_displayable_lines = LINES - 4;
-    scroll_y = current_line - (max_displayable_lines / 2);
-    if (scroll_y < 0) scroll_y = 0;
-    if (scroll_y > line_count - max_displayable_lines) scroll_y = line_count - max_displayable_lines;
-    if (scroll_y < 0) scroll_y = 0;
+    center_viewport();
 }
 
 static void process_line_ranges_interactive(int is_cut_mode) {
@@ -1288,14 +1307,11 @@ static void process_line_ranges_interactive(int is_cut_mode) {
     free(to_process);
 
     if (line_count == 0) {
-        ensure_capacity(1); lines[0] = xstrdup(""); line_count = 1;
+        ensure_one_line();
         current_line = 0; cursor_x = 0;
     }
-    int len = (int)strlen(lines[current_line]);
-    if (cursor_x > len) cursor_x = len;
-    int max_displayable_lines = LINES - 4;
-    if (scroll_y > line_count - max_displayable_lines) scroll_y = line_count - max_displayable_lines;
-    if (scroll_y < 0) scroll_y = 0;
+    clamp_cursor_x();
+    clamp_scroll();
 
     if (processed_count > 0) {
         is_modified = 1;
@@ -2087,9 +2103,8 @@ static void handle_mouse_event(void) {
             int click_row = (int)me.y;
             int click_col = (int)me.x;
             if (click_row >= 2 && click_row < LINES - 2) {
-                int gd_m = 1; { int tmp = line_count; while (tmp >= 10) { tmp /= 10; gd_m++; } }
-                int gw_m = gutter_visible ? (gd_m + 3) : 0;
-                int text_width = COLS - 1 - gw_m;
+                int gw_m = gutter_cols();
+                int text_width = text_cols();
                 int phys = 2;
                 int found = 0;
                 for (int i = scroll_y; i < line_count && phys < LINES - 2; i++) {
@@ -2428,8 +2443,6 @@ int main(int argc, char *argv[]) {
     printf("\033[?2004h");
     fflush(stdout);
 
-    start_color();
-    init_pair(1, COLOR_YELLOW, COLOR_BLACK);
     curs_set(1);
     /* ALL_MOUSE_EVENTS ensures button 5 (scroll down) is registered even
      * on macOS system ncurses where BUTTON5_PRESSED may not be natively
@@ -2444,9 +2457,7 @@ int main(int argc, char *argv[]) {
     undo_buf = calloc(UNDO_CAP, sizeof(UndoOp));
     redo_buf = calloc(UNDO_CAP, sizeof(UndoOp));
 
-    ensure_capacity(1);
-    lines[0] = xstrdup("");
-    line_count = 1;
+    ensure_one_line();
 
     if (target_filename) {
         load_file(target_filename);
@@ -2454,11 +2465,7 @@ int main(int argc, char *argv[]) {
             int target_line = atoi(&target_line_arg[1]);
             if (target_line > 0 && target_line <= line_count) {
                 current_line = target_line - 1; cursor_x = 0;
-                int max_displayable_lines = LINES - 4;
-                scroll_y = current_line - (max_displayable_lines / 2);
-                if (scroll_y < 0) scroll_y = 0;
-                if (scroll_y > line_count - max_displayable_lines) scroll_y = line_count - max_displayable_lines;
-                if (scroll_y < 0) scroll_y = 0;
+                center_viewport();
             }
         }
     } else {
@@ -2744,8 +2751,7 @@ int main(int argc, char *argv[]) {
             if (current_line > 0) {
                 current_line--;
                 {
-                    int gd_u = 1; int tmp = line_count; while (tmp >= 10) { tmp /= 10; gd_u++; }
-                    int available_width = COLS - 1 - (gutter_visible ? (gd_u + 3) : 0);
+                    int available_width = text_cols();
                     int visual_rows_above = 0;
                     for (int i = scroll_y; i < current_line; i++) {
                         int l_dw = utf8_display_width(lines[i]);
@@ -2762,8 +2768,7 @@ int main(int argc, char *argv[]) {
                         }
                     }
                 }
-                int len = strlen(lines[current_line]);
-                if (cursor_x > len) cursor_x = len;
+                clamp_cursor_x();
             }
         }
         else if (ch == KEY_DOWN) {
@@ -2771,8 +2776,7 @@ int main(int argc, char *argv[]) {
                 current_line++;
                 int max_displayable_lines = LINES - 4;
                 {
-                    int gd_d = 1; int tmp = line_count; while (tmp >= 10) { tmp /= 10; gd_d++; }
-                    int available_width = COLS - 1 - (gutter_visible ? (gd_d + 3) : 0);
+                    int available_width = text_cols();
                     int visual_row_index = 0;
                     for (int i = scroll_y; i <= current_line; i++) {
                         int l_dw = utf8_display_width(lines[i]);
@@ -2782,12 +2786,10 @@ int main(int argc, char *argv[]) {
                     }
                     if (max_displayable_lines - visual_row_index <= 3) {
                         scroll_y++;
-                        if (scroll_y > line_count - max_displayable_lines) scroll_y = line_count - max_displayable_lines;
-                        if (scroll_y < 0) scroll_y = 0;
+                        clamp_scroll();
                     }
                 }
-                int len = strlen(lines[current_line]);
-                if (cursor_x > len) cursor_x = len;
+                clamp_cursor_x();
             }
         }
         else if (ch == KEY_LEFT) { if (cursor_x > 0) cursor_x--; }
@@ -2811,15 +2813,14 @@ int main(int argc, char *argv[]) {
             int max_displayable_lines = LINES - 4;
             current_line -= max_displayable_lines; if (current_line < 0) current_line = 0;
             scroll_y -= max_displayable_lines; if (scroll_y < 0) scroll_y = 0;
-            int len = strlen(lines[current_line]); if (cursor_x > len) cursor_x = len;
+            clamp_cursor_x();
         }
         else if (ch == KEY_NPAGE) {
             int max_displayable_lines = LINES - 4;
             current_line += max_displayable_lines; if (current_line >= line_count) current_line = line_count - 1;
             scroll_y += max_displayable_lines;
-            if (scroll_y > line_count - max_displayable_lines) scroll_y = line_count - max_displayable_lines;
-            if (scroll_y < 0) scroll_y = 0;
-            int len = strlen(lines[current_line]); if (cursor_x > len) cursor_x = len;
+            clamp_scroll();
+            clamp_cursor_x();
         }
         else if (ch == KEY_HOME || ch == 1) {
             cursor_x = 0;
