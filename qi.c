@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.61 (2026)
+ * Version: 1.1.62 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -35,7 +35,7 @@
 #define CTRL_KEY(k) ((k) & 0x1f)
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.61"
+#define VERSION "1.1.62"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -2347,6 +2347,163 @@ static void handle_printable_char(int ch, int paste_batch_active) {
     if (mod_count >= 50) { auto_save(); mod_count = 0; }
 }
 
+/* Keys the command dispatch does not claim: movement, editing, text entry. */
+static void handle_input_key(int ch, int paste_batch_active) {
+    if (ch == KEY_UP) {
+        if (current_line > 0) {
+            current_line--;
+            {
+                int available_width = text_cols();
+                int visual_rows_above = 0;
+                for (int i = scroll_y; i < current_line; i++) {
+                    int l_dw = utf8_display_width(lines[i]);
+                    visual_rows_above += (l_dw == 0) ? 1 : (l_dw / available_width) + 1;
+                }
+                if (visual_rows_above < 3 && scroll_y > 0) {
+                    while (scroll_y > 0 && visual_rows_above < 3) {
+                        scroll_y--;
+                        visual_rows_above = 0;
+                        for (int i = scroll_y; i < current_line; i++) {
+                            int l_dw = utf8_display_width(lines[i]);
+                            visual_rows_above += (l_dw == 0) ? 1 : (l_dw / available_width) + 1;
+                        }
+                    }
+                }
+            }
+            clamp_cursor_x();
+        }
+    }
+    else if (ch == KEY_DOWN) {
+        if (current_line < line_count - 1) {
+            current_line++;
+            int max_displayable_lines = LINES - 4;
+            {
+                int available_width = text_cols();
+                int visual_row_index = 0;
+                for (int i = scroll_y; i <= current_line; i++) {
+                    int l_dw = utf8_display_width(lines[i]);
+                    int l_rows = (l_dw == 0) ? 1 : (l_dw / available_width) + 1;
+                    if (i < current_line) visual_row_index += l_rows;
+                    else visual_row_index += (utf8_display_width_n(lines[i], cursor_x) / available_width);
+                }
+                if (max_displayable_lines - visual_row_index <= 3) {
+                    scroll_y++;
+                    clamp_scroll();
+                }
+            }
+            clamp_cursor_x();
+        }
+    }
+    else if (ch == KEY_LEFT) { if (cursor_x > 0) cursor_x--; }
+    else if (ch == KEY_RIGHT) { if (cursor_x < (int)strlen(lines[current_line])) cursor_x++; }
+    else if (ch == KEY_SLEFT || ch == KEY_WORD_LEFT_1 || ch == KEY_WORD_LEFT_2) {
+        if (cursor_x > 0) {
+            while (cursor_x > 0 && isspace((unsigned char)lines[current_line][cursor_x-1])) cursor_x--;
+            while (cursor_x > 0 && !isspace((unsigned char)lines[current_line][cursor_x-1])) cursor_x--;
+        }
+        draw_screen(); return;
+    }
+    else if (ch == KEY_SRIGHT || ch == KEY_WORD_RIGHT_1 || ch == KEY_WORD_RIGHT_2) {
+        int len = strlen(lines[current_line]);
+        if (cursor_x < len) {
+            while (cursor_x < len && !isspace((unsigned char)lines[current_line][cursor_x])) cursor_x++;
+            while (cursor_x < len && isspace((unsigned char)lines[current_line][cursor_x])) cursor_x++;
+        }
+        draw_screen(); return;
+    }
+    else if (ch == KEY_PPAGE) {
+        int max_displayable_lines = LINES - 4;
+        current_line -= max_displayable_lines; if (current_line < 0) current_line = 0;
+        scroll_y -= max_displayable_lines; if (scroll_y < 0) scroll_y = 0;
+        clamp_cursor_x();
+    }
+    else if (ch == KEY_NPAGE) {
+        int max_displayable_lines = LINES - 4;
+        current_line += max_displayable_lines; if (current_line >= line_count) current_line = line_count - 1;
+        scroll_y += max_displayable_lines;
+        clamp_scroll();
+        clamp_cursor_x();
+    }
+    else if (ch == KEY_HOME || ch == 1) {
+        cursor_x = 0;
+    }
+    else if (ch == KEY_END || ch == CTRL_KEY('e')) {
+        cursor_x = (int)strlen(lines[current_line]);
+    }
+    else if (ch == CTRL_KEY('a')) {
+        int first_nws = 0;
+        while (first_nws < (int)strlen(lines[current_line]) &&
+               isspace((unsigned char)lines[current_line][first_nws]))
+            first_nws++;
+        cursor_x = (cursor_x == first_nws) ? 0 : first_nws;
+    }
+    else if (ch == 9) {
+        if (read_only_mode) {
+            snprintf(status_msg, sizeof(status_msg), "File is Read-Only! Cannot modify.");
+        } else {
+            int len = strlen(lines[current_line]);
+            int is_makefile = (strstr(current_filename, "Makefile") != NULL);
+            int tab_size = is_makefile ? 1 : 4;
+            char *new_line = malloc(len + tab_size + 1);
+            if (new_line) {
+                record_bulk(current_line, 1);
+                memcpy(new_line, lines[current_line], cursor_x);
+                if (is_makefile) new_line[cursor_x] = '\t';
+                else memset(new_line + cursor_x, ' ', tab_size);
+                memcpy(new_line + cursor_x + tab_size, lines[current_line] + cursor_x, len - cursor_x + 1);
+                free(lines[current_line]); lines[current_line] = new_line;
+                for (int i = 0; i < tab_size; i++)
+                    tracker_set_modified(current_line, cursor_x + i, 1);
+                cursor_x += tab_size;
+                is_modified = 1; mod_count++;
+            }
+        }
+    }
+    else if (ch == KEY_BTAB) {
+        if (read_only_mode) {
+            snprintf(status_msg, sizeof(status_msg), "File is Read-Only! Cannot modify.");
+        } else {
+            int is_makefile = (strstr(current_filename, "Makefile") != NULL);
+            int tab_size = is_makefile ? 1 : 4;
+            int removed = 0;
+            record_bulk(current_line, 1);
+            while (removed < tab_size && lines[current_line][0] == ' ') {
+                int ll = (int)strlen(lines[current_line]);
+                memmove(lines[current_line], lines[current_line] + 1, ll);
+                removed++;
+            }
+            if (removed == 0 && lines[current_line][0] == '\t') {
+                int ll = (int)strlen(lines[current_line]);
+                memmove(lines[current_line], lines[current_line] + 1, ll);
+                removed = 1;
+            }
+            if (removed > 0) {
+                if (cursor_x >= removed) cursor_x -= removed;
+                else cursor_x = 0;
+                is_modified = 1;
+            }
+        }
+    }
+    else if (ch == 10 || ch == 13) {
+        handle_enter_key(paste_batch_active);
+    }
+    else if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
+        handle_backspace();
+    }
+    else if (ch == KEY_DC) {
+        handle_delete_key();
+    }
+    else if (ch >= 32 && ch <= 126) {
+        handle_printable_char(ch, paste_batch_active);
+    }
+    /* Multi-byte UTF-8: lead byte 0xC0–0xFF arrives as a positive int
+     * from getch() when ncurses is in raw/noecho mode with setlocale set.
+     * Collect the continuation bytes and insert the full sequence. */
+    else if (ch >= 0xC0 && ch <= 0xFF) {
+        handle_utf8_char(ch, paste_batch_active);
+    }
+}
+
 /* ---------- Main Loop ---------- */
 int main(int argc, char *argv[]) {
     setlocale(LC_ALL, "");
@@ -2655,7 +2812,7 @@ int main(int argc, char *argv[]) {
             scroll_y = current_line - max_displayable_lines + 1;
             if (scroll_y < 0) scroll_y = 0;
         }
-        else if (ch == CTRL_KEY('k') || ch == CTRL_KEY('K') || ch == 11) {
+        else if (ch == CTRL_KEY('k')) {
             /* If a mouse selection is active, cut just the selected text;
              * otherwise fall back to the interactive line-range cut. */
             if (sel_active) {
@@ -2664,7 +2821,7 @@ int main(int argc, char *argv[]) {
                 cut_lines_interactive();
             }
         }
-        else if (ch == CTRL_KEY('c') || ch == CTRL_KEY('C')) {
+        else if (ch == CTRL_KEY('c')) {
             /* If a mouse selection is active, copy just the selected text;
              * otherwise fall back to the interactive line-range copy. */
             if (sel_active) {
@@ -2717,159 +2874,7 @@ int main(int argc, char *argv[]) {
         else if (ch == KEY_MOUSE) {
             handle_mouse_event();
         }
-        else if (ch == KEY_UP) {
-            if (current_line > 0) {
-                current_line--;
-                {
-                    int available_width = text_cols();
-                    int visual_rows_above = 0;
-                    for (int i = scroll_y; i < current_line; i++) {
-                        int l_dw = utf8_display_width(lines[i]);
-                        visual_rows_above += (l_dw == 0) ? 1 : (l_dw / available_width) + 1;
-                    }
-                    if (visual_rows_above < 3 && scroll_y > 0) {
-                        while (scroll_y > 0 && visual_rows_above < 3) {
-                            scroll_y--;
-                            visual_rows_above = 0;
-                            for (int i = scroll_y; i < current_line; i++) {
-                                int l_dw = utf8_display_width(lines[i]);
-                                visual_rows_above += (l_dw == 0) ? 1 : (l_dw / available_width) + 1;
-                            }
-                        }
-                    }
-                }
-                clamp_cursor_x();
-            }
-        }
-        else if (ch == KEY_DOWN) {
-            if (current_line < line_count - 1) {
-                current_line++;
-                int max_displayable_lines = LINES - 4;
-                {
-                    int available_width = text_cols();
-                    int visual_row_index = 0;
-                    for (int i = scroll_y; i <= current_line; i++) {
-                        int l_dw = utf8_display_width(lines[i]);
-                        int l_rows = (l_dw == 0) ? 1 : (l_dw / available_width) + 1;
-                        if (i < current_line) visual_row_index += l_rows;
-                        else visual_row_index += (utf8_display_width_n(lines[i], cursor_x) / available_width);
-                    }
-                    if (max_displayable_lines - visual_row_index <= 3) {
-                        scroll_y++;
-                        clamp_scroll();
-                    }
-                }
-                clamp_cursor_x();
-            }
-        }
-        else if (ch == KEY_LEFT) { if (cursor_x > 0) cursor_x--; }
-        else if (ch == KEY_RIGHT) { if (cursor_x < (int)strlen(lines[current_line])) cursor_x++; }
-        else if (ch == KEY_SLEFT || ch == KEY_WORD_LEFT_1 || ch == KEY_WORD_LEFT_2) {
-            if (cursor_x > 0) {
-                while (cursor_x > 0 && isspace((unsigned char)lines[current_line][cursor_x-1])) cursor_x--;
-                while (cursor_x > 0 && !isspace((unsigned char)lines[current_line][cursor_x-1])) cursor_x--;
-            }
-            draw_screen(); continue;
-        }
-        else if (ch == KEY_SRIGHT || ch == KEY_WORD_RIGHT_1 || ch == KEY_WORD_RIGHT_2) {
-            int len = strlen(lines[current_line]);
-            if (cursor_x < len) {
-                while (cursor_x < len && !isspace((unsigned char)lines[current_line][cursor_x])) cursor_x++;
-                while (cursor_x < len && isspace((unsigned char)lines[current_line][cursor_x])) cursor_x++;
-            }
-            draw_screen(); continue;
-        }
-        else if (ch == KEY_PPAGE) {
-            int max_displayable_lines = LINES - 4;
-            current_line -= max_displayable_lines; if (current_line < 0) current_line = 0;
-            scroll_y -= max_displayable_lines; if (scroll_y < 0) scroll_y = 0;
-            clamp_cursor_x();
-        }
-        else if (ch == KEY_NPAGE) {
-            int max_displayable_lines = LINES - 4;
-            current_line += max_displayable_lines; if (current_line >= line_count) current_line = line_count - 1;
-            scroll_y += max_displayable_lines;
-            clamp_scroll();
-            clamp_cursor_x();
-        }
-        else if (ch == KEY_HOME || ch == 1) {
-            cursor_x = 0;
-        }
-        else if (ch == KEY_END || ch == CTRL_KEY('e')) {
-            cursor_x = (int)strlen(lines[current_line]);
-        }
-        else if (ch == CTRL_KEY('a')) {
-            int first_nws = 0;
-            while (first_nws < (int)strlen(lines[current_line]) &&
-                   isspace((unsigned char)lines[current_line][first_nws]))
-                first_nws++;
-            cursor_x = (cursor_x == first_nws) ? 0 : first_nws;
-        }
-        else if (ch == 9) {
-            if (read_only_mode) {
-                snprintf(status_msg, sizeof(status_msg), "File is Read-Only! Cannot modify.");
-            } else {
-                int len = strlen(lines[current_line]);
-                int is_makefile = (strstr(current_filename, "Makefile") != NULL);
-                int tab_size = is_makefile ? 1 : 4;
-                char *new_line = malloc(len + tab_size + 1);
-                if (new_line) {
-                    record_bulk(current_line, 1);
-                    memcpy(new_line, lines[current_line], cursor_x);
-                    if (is_makefile) new_line[cursor_x] = '\t';
-                    else memset(new_line + cursor_x, ' ', tab_size);
-                    memcpy(new_line + cursor_x + tab_size, lines[current_line] + cursor_x, len - cursor_x + 1);
-                    free(lines[current_line]); lines[current_line] = new_line;
-                    for (int i = 0; i < tab_size; i++)
-                        tracker_set_modified(current_line, cursor_x + i, 1);
-                    cursor_x += tab_size;
-                    is_modified = 1; mod_count++;
-                }
-            }
-        }
-        else if (ch == KEY_BTAB) {
-            if (read_only_mode) {
-                snprintf(status_msg, sizeof(status_msg), "File is Read-Only! Cannot modify.");
-            } else {
-                int is_makefile = (strstr(current_filename, "Makefile") != NULL);
-                int tab_size = is_makefile ? 1 : 4;
-                int removed = 0;
-                record_bulk(current_line, 1);
-                while (removed < tab_size && lines[current_line][0] == ' ') {
-                    int ll = (int)strlen(lines[current_line]);
-                    memmove(lines[current_line], lines[current_line] + 1, ll);
-                    removed++;
-                }
-                if (removed == 0 && lines[current_line][0] == '\t') {
-                    int ll = (int)strlen(lines[current_line]);
-                    memmove(lines[current_line], lines[current_line] + 1, ll);
-                    removed = 1;
-                }
-                if (removed > 0) {
-                    if (cursor_x >= removed) cursor_x -= removed;
-                    else cursor_x = 0;
-                    is_modified = 1;
-                }
-            }
-        }
-        else if (ch == 10 || ch == 13) {
-            handle_enter_key(paste_batch_active);
-        }
-        else if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
-            handle_backspace();
-        }
-        else if (ch == KEY_DC) {
-            handle_delete_key();
-        }
-        else if (ch >= 32 && ch <= 126) {
-            handle_printable_char(ch, paste_batch_active);
-        }
-        /* Multi-byte UTF-8: lead byte 0xC0–0xFF arrives as a positive int
-         * from getch() when ncurses is in raw/noecho mode with setlocale set.
-         * Collect the continuation bytes and insert the full sequence. */
-        else if (ch >= 0xC0 && ch <= 0xFF) {
-            handle_utf8_char(ch, paste_batch_active);
-        }
+        else handle_input_key(ch, paste_batch_active);
     }
 
     for (int i = 0; i < undo_count; i++) free_op(&undo_buf[(undo_head + i) % UNDO_CAP]);
