@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.63 (2026)
+ * Version: 1.1.64 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -35,7 +35,7 @@
 #define CTRL_KEY(k) ((k) & 0x1f)
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.63"
+#define VERSION "1.1.64"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -379,7 +379,14 @@ static void free_op(UndoOp *op) {
     }
 }
 
+/* A new edit makes any pending redo history unreachable. */
+static void redo_clear(void) {
+    for (int i = 0; i <= redo_top; i++) free_op(&redo_buf[i]);
+    redo_top = -1;
+}
+
 static void push_undo(UndoOp *op) {
+    redo_clear();
     if (undo_count == UNDO_CAP) {
         free_op(&undo_buf[undo_head]);
         undo_head = (undo_head + 1) % UNDO_CAP;
@@ -571,8 +578,7 @@ void redo_op(void) {
 void load_file(const char *filename) {
     for (int i = 0; i < undo_count; i++) free_op(&undo_buf[(undo_head + i) % UNDO_CAP]);
     undo_head = 0; undo_count = 0;
-    for (int i = 0; i <= redo_top; i++) free_op(&redo_buf[i]);
-    redo_top = -1;
+    redo_clear();
 
     char swp_filename[256];
     snprintf(swp_filename, sizeof(swp_filename), ".%s.swp", filename);
