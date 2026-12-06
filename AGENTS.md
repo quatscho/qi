@@ -50,6 +50,7 @@
 | `VERSION` | `"1.1.45"` | Version string shown in title bar and `--version` |
 | `MAX_LINE_LEN` | 512 | Maximum bytes per line |
 | `MAX_UNDO` / `UNDO_CAP` | 500 | Undo/redo ring buffer capacity |
+| `UNDO_BUDGET_BYTES` | 32 MB | Cap on the bytes held by both rings together |
 | `read_only_mode` | `int` | 1 = read-only; toggled by F3 or `-r` flag |
 | `overwrite_mode` | `int` | 1 = overwrite; toggled by Ctrl+X |
 | `gutter_visible` | `int` | 1 = show line numbers; toggled by F4 or `-L` flag |
@@ -186,7 +187,7 @@ The help window is a scrollable ncurses popup. The top border uses `ACS_RTEE` (`
 ## Notable Implementation Details
 
 - **UTF-8**: `utf8_display_width(str)` and `utf8_display_width_n(str, n)` use `wcwidth()` for correct column counting. `setlocale(LC_ALL, "")` is called at startup. `_XOPEN_SOURCE 700` is defined at the top of `qi.c` to expose `wcwidth()`.
-- **Undo system**: Ring buffer (`MAX_UNDO = 500`). Operations: `OP_CHAR_INS`, `OP_CHAR_DEL`, `OP_LINE_SPLIT`, `OP_LINE_JOIN`, `OP_BULK`. Character edits are stored as deltas; paste batching groups rapid insertions into one `OP_BULK` record. Every undo and every redo also stores a **whole-buffer snapshot** (`op_from_buffer()`), so the undo and redo rings together can hold up to 500 copies of the buffer — memory is proportional to buffer size times history depth, not to the size of the edit.
+- **Undo system**: Ring buffer (`MAX_UNDO = 500`). Operations: `OP_CHAR_INS`, `OP_CHAR_DEL`, `OP_LINE_SPLIT`, `OP_LINE_JOIN`, `OP_BULK`. Character edits are stored as deltas; paste batching groups rapid insertions into one `OP_BULK` record. Every undo and every redo also stores a **whole-buffer snapshot** (`op_from_buffer()`), so a snapshot costs the buffer's size, not the size of the edit. History is bounded twice: 500 entries, and `UNDO_BUDGET_BYTES` (32 MB) of counted bytes across both rings. When the budget is exceeded, `trim_history()` drops the oldest entries of whichever ring holds more bytes — a character edit costs 40 bytes and a snapshot costs the whole buffer, so trimming the small ring first would throw away hundreds of undo steps and free nothing. Small files keep the full 500 steps; a 1 MB buffer keeps roughly 22 snapshots.
 - **External file change detection**: `stat()` is called each main loop iteration; if `st_mtime` differs from `file_mtime`, the user is prompted to reload.
 - **SIGTERM / SIGHUP**: Handler sets `got_fatal_signal`; main loop saves if modified and exits cleanly.
 - **Bracketed paste**: Enabled via `\033[?2004h`; `is_pasting` flag suppresses per-character undo records during paste.

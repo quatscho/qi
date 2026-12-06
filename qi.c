@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.67 (2026)
+ * Version: 1.1.68 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -34,8 +34,9 @@
 #define MAX_LINE_LEN 512
 #define CTRL_KEY(k) ((k) & 0x1f)
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
+#define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.67"
+#define VERSION "1.1.68"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -127,6 +128,11 @@ static int undo_count = 0;
 
 static UndoOp *redo_buf = NULL;
 static int redo_top = -1;
+
+/* Bytes each ring currently holds.  An undo or redo step stores a copy of the
+ * whole buffer, so an entry count alone does not bound memory. */
+static size_t undo_bytes = 0;
+static size_t redo_bytes = 0;
 
 /* Function Declarations */
 void save_undo_state_single(int line_idx);
@@ -379,22 +385,67 @@ static void free_op(UndoOp *op) {
     }
 }
 
+/* What an operation holds: the lines it copied, their pointer array and the
+ * record itself. */
+static size_t op_bytes(const UndoOp *op) {
+    size_t n = sizeof(UndoOp);
+    if (op->bulk_lines) {
+        n += (size_t)op->bulk_count * sizeof(char *);
+        for (int i = 0; i < op->bulk_count; i++)
+            n += strlen(op->bulk_lines[i]) + 1;
+    }
+    return n;
+}
+
+/* Free an operation and take it off its ring's byte count. */
+static void drop_op(UndoOp *op, size_t *held) {
+    *held -= op_bytes(op);
+    free_op(op);
+}
+
+/* Oldest entries are at undo_head and redo_buf[0]; both rings advance forward
+ * from there, so dropping from the front loses the furthest-away state. */
+static void undo_drop_oldest(void) {
+    drop_op(&undo_buf[undo_head], &undo_bytes);
+    undo_head = (undo_head + 1) % UNDO_CAP;
+    undo_count--;
+}
+
+static void redo_drop_oldest(void) {
+    drop_op(&redo_buf[0], &redo_bytes);
+    memmove(&redo_buf[0], &redo_buf[1], redo_top * sizeof(UndoOp));
+    redo_top--;
+}
+
+/* Drop history until both rings fit the budget.  Entries come from whichever
+ * ring holds more bytes: a character edit costs 40 bytes and a snapshot the
+ * whole buffer, so trimming the small ring first would throw away hundreds of
+ * undo steps and free nothing.  The one entry left is never dropped, so a
+ * snapshot larger than the whole budget still undoes. */
+static void trim_history(void) {
+    while (undo_bytes + redo_bytes > UNDO_BUDGET_BYTES &&
+           undo_count + redo_top + 1 > 1) {
+        if (redo_top >= 0 && (undo_count <= 1 || redo_bytes > undo_bytes))
+            redo_drop_oldest();
+        else
+            undo_drop_oldest();
+    }
+}
+
 /* A new edit makes any pending redo history unreachable. */
 static void redo_clear(void) {
-    for (int i = 0; i <= redo_top; i++) free_op(&redo_buf[i]);
+    for (int i = 0; i <= redo_top; i++) drop_op(&redo_buf[i], &redo_bytes);
     redo_top = -1;
 }
 
 /* Add an operation to the undo ring, leaving the redo history alone. */
 static void push_undo_raw(UndoOp *op) {
-    if (undo_count == UNDO_CAP) {
-        free_op(&undo_buf[undo_head]);
-        undo_head = (undo_head + 1) % UNDO_CAP;
-        undo_count--;
-    }
+    if (undo_count == UNDO_CAP) undo_drop_oldest();
     int slot = (undo_head + undo_count) % UNDO_CAP;
     undo_buf[slot] = *op;
     undo_count++;
+    undo_bytes += op_bytes(&undo_buf[slot]);
+    trim_history();
 }
 
 /* A new edit makes any pending redo history unreachable. */
@@ -469,13 +520,11 @@ static void op_from_buffer(UndoOp *op, int saved_ln, int saved_cx) {
 }
 
 static void push_redo_snapshot(int saved_ln, int saved_cx) {
-    if (redo_top >= UNDO_CAP - 1) {
-        free_op(&redo_buf[0]);
-        memmove(&redo_buf[0], &redo_buf[1], redo_top * sizeof(UndoOp));
-        redo_top--;
-    }
+    if (redo_top >= UNDO_CAP - 1) redo_drop_oldest();
     redo_top++;
     op_from_buffer(&redo_buf[redo_top], saved_ln, saved_cx);
+    redo_bytes += op_bytes(&redo_buf[redo_top]);
+    trim_history();
 }
 
 void undo(void) {
@@ -549,7 +598,7 @@ void undo(void) {
     if (current_line < 0) current_line = 0;
     clamp_cursor_x();
 
-    free_op(op);
+    drop_op(op, &undo_bytes);
     undo_count--;
 
     is_modified = 1;
@@ -562,10 +611,11 @@ void redo_op(void) {
     UndoOp *op = &redo_buf[redo_top];
 
     /* Record the state redo is about to replace, so undo can come back to it.
-     * push_undo_raw() keeps the rest of the redo history intact. */
+     * push_undo_raw() keeps the rest of the redo history intact.  It runs after
+     * the redo is applied: trim_history() can evict from the redo ring, which
+     * would move the entry `op` points at. */
     UndoOp back;
     op_from_buffer(&back, current_line, cursor_x);
-    if (back.bulk_lines) push_undo_raw(&back);
 
     int bs = op->bulk_start, bc = op->bulk_count;
     while (line_count > bs) remove_line_at(line_count - 1);
@@ -584,8 +634,9 @@ void redo_op(void) {
     if (current_line < 0) current_line = 0;
     clamp_cursor_x();
 
-    free_op(op);
+    drop_op(op, &redo_bytes);
     redo_top--;
+    if (back.bulk_lines) push_undo_raw(&back);
     is_modified = 1;
     snprintf(status_msg, sizeof(status_msg), "Redo performed.");
 }
@@ -593,7 +644,7 @@ void redo_op(void) {
 /* ---------- File I/O ---------- */
 void load_file(const char *filename) {
     for (int i = 0; i < undo_count; i++) free_op(&undo_buf[(undo_head + i) % UNDO_CAP]);
-    undo_head = 0; undo_count = 0;
+    undo_head = 0; undo_count = 0; undo_bytes = 0;
     redo_clear();
 
     char swp_filename[256];

@@ -27,17 +27,26 @@ command -v tmux >/dev/null 2>&1 || guard "tmux is required for these tests"
 
 fails=0
 
-# Start a fresh buffer holding one line, $1.
-start() {
-    # Kill first: qi saves a modified buffer when the terminal goes away, and
-    # that write would land on the file written below.
-    $Q kill-server 2>/dev/null
-    sleep 0.3
-    printf '%s\n' "$1" > "$TMP/buf.txt"
+# Kill first: qi saves a modified buffer when the terminal goes away, and that
+# write would land on the file written next.
+stop() { $Q kill-server 2>/dev/null; sleep 0.3; }
+
+launch() { # $1 = seconds to let the editor draw
     $Q new-session -d -s t -x 100 -y 29 \
         "cd $TMP && TERM=xterm-256color $QI buf.txt"
-    sleep 1.2
+    sleep "$1"
     $Q has-session -t t 2>/dev/null || guard "could not start $QI"
+}
+
+# Start on a fresh buffer holding one line, $1.
+start() { stop; printf '%s\n' "$1" > "$TMP/buf.txt"; launch 1.2; }
+
+# Start on a large file of $1 lines.  A snapshot costs the whole buffer, so a
+# handful of undo steps on this is enough to reach the byte budget.
+start_big() {
+    stop
+    awk -v n="$1" 'BEGIN { print "MARKER"; for (i = 1; i < n; i++) printf "%0999d\n", i }' > "$TMP/buf.txt"
+    launch 2
 }
 
 # Keys are spaced well past the paste-batch window, so each one is its own undo
@@ -46,10 +55,12 @@ key()  { $Q send-keys -t t -H "$1"; sleep 0.3; }
 text() { for c in $(printf '%s' "$1" | sed 's/./& /g'); do $Q send-keys -t t -l "$c"; sleep 0.3; done; }
 CTRL_E=05 CTRL_U=15 CTRL_Y=19
 
-# A pane line is "<gutter><text><padding><right border>", and test content never
-# contains a run of two spaces, so the first such run ends the text.
-buffer_line() { $Q capture-pane -p -t t | grep -m1 'one' | sed 's/^[^a-zA-Z]*//; s/  .*$//'; }
+# Row 3 is the first buffer line, "<gutter><text><padding><right border>", and
+# test content never contains a run of two spaces, so the first such run ends
+# the text.
+text_line() { $Q capture-pane -p -t t | sed -n '3p' | sed 's/^[^a-zA-Z]*//; s/  .*$//'; }
 status_line() { $Q capture-pane -p -t t | grep -om1 'Nothing to redo!'; }
+leading_a() { text_line | grep -o '^a*' | tr -d '\n' | wc -c | tr -d ' '; }
 
 check() { # name, expected, actual
     if [ "$2" = "$3" ]; then
@@ -67,20 +78,36 @@ text abc               # oneabc
 key $CTRL_U            # undo -> oneab
 key $CTRL_Y            # redo -> oneabc
 key $CTRL_U            # undo -> oneab, not a mangled line
-check "undo after redo restores the replaced state" "oneab" "$(buffer_line)"
+check "undo after redo restores the replaced state" "oneab" "$(text_line)"
 text X                 # oneabX, a new edit
 key $CTRL_Y            # must be refused, not replay a pre-edit snapshot
 check "redo refused after a new edit" "Nothing to redo!" "$(status_line)"
-check "new edit kept its text" "oneabX" "$(buffer_line)"
+check "new edit kept its text" "oneabX" "$(text_line)"
 
 # ---- 2. multi-step history still walks both ways ------------------------
 start one
 key $CTRL_E
 text abc               # oneabc
 key $CTRL_U; key $CTRL_U; key $CTRL_U
-check "repeated undo walks back" "one" "$(buffer_line)"
+check "repeated undo walks back" "one" "$(text_line)"
 key $CTRL_Y; key $CTRL_Y; key $CTRL_Y
-check "repeated redo walks forward" "oneabc" "$(buffer_line)"
+check "repeated redo walks forward" "oneabc" "$(text_line)"
+
+# ---- 3. the byte budget drops far history on a large buffer ------------
+# Five character edits are cheap, so all five must still undo; it is the far
+# redo states (whole-buffer snapshots) that go, so redo cannot reach all five.
+start_big 8000                         # ~8 MB, so ~4 snapshots fill 32 MB
+text aaaaa                             # aaaaaMARKER
+key $CTRL_U; key $CTRL_U; key $CTRL_U; key $CTRL_U; key $CTRL_U
+check "large buffer: every edit still undoes" "MARKER" "$(text_line)"
+key $CTRL_Y; key $CTRL_Y; key $CTRL_Y; key $CTRL_Y; key $CTRL_Y; key $CTRL_Y
+n=$(leading_a)
+if [ "$n" -ge 1 ] && [ "$n" -le 4 ]; then
+    printf 'ok   large buffer: redo stops at the byte budget (%s of 5 restored)\n' "$n"
+else
+    printf 'FAIL large buffer: redo stops at the byte budget (%s of 5 restored)\n' "$n"
+    fails=$((fails + 1))
+fi
 
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
