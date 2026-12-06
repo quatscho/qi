@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.56 (2026)
+ * Version: 1.1.57 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -34,7 +34,7 @@
 #define MAX_LINE_LEN 512
 #define CTRL_KEY(k) ((k) & 0x1f)
 #define UNDO_CAP 500    /* undo/redo ring-buffer capacity */
-#define VERSION "1.1.56"
+#define VERSION "1.1.57"
 
 /* Define keycodes for ALT/OPT key combos */
 #ifndef KEY_ALT_S
@@ -802,6 +802,15 @@ static void update_bracket_match(void) {
 }
 
 /* ---------- Screen Rendering ---------- */
+/* Single source of truth for the mode colour ladder: read-only (red),
+ * overwrite (yellow), insert (green). Shared by the gutter and the
+ * status-bar badge so the two indicators can never disagree. */
+static int mode_pair(void) {
+    if (read_only_mode) return PAIR_RED;
+    if (overwrite_mode)  return PAIR_YELLOW;
+    return PAIR_GREEN;
+}
+
 void draw_screen(void) {
     update_bracket_match();
 
@@ -831,31 +840,13 @@ void draw_screen(void) {
 
         if (gutter_visible) {
             if (file_line_index == current_line) {
-
-                  /* Priority: Read-Only (Red), Overwrite (Yellow), Insert (Green) */
-                  if (read_only_mode) {
-                    attron(COLOR_PAIR(PAIR_RED));
-                    mvprintw(physical_row, 0, "%*d ", gutter_digits, file_line_index + 1);
-                    attroff(COLOR_PAIR(PAIR_RED));
-                    attron(COLOR_PAIR(PAIR_RED) | A_BOLD);
-                    mvaddch(physical_row, gutter_digits + 1, ACS_DIAMOND);
-                    attroff(COLOR_PAIR(PAIR_RED) | A_BOLD);
-                } else if (overwrite_mode) {
-                    attron(COLOR_PAIR(PAIR_YELLOW));
-                    mvprintw(physical_row, 0, "%*d ", gutter_digits, file_line_index + 1);
-                    attroff(COLOR_PAIR(PAIR_YELLOW));
-                    attron(COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
-                    mvaddch(physical_row, gutter_digits +1, ACS_DIAMOND);
-                    attroff(COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
-                } else {
-                    attron(COLOR_PAIR(PAIR_GREEN));
-                    mvprintw(physical_row, 0, "%*d ", gutter_digits, file_line_index + 1);
-                    attroff(COLOR_PAIR(PAIR_GREEN));
-                    attron(COLOR_PAIR(PAIR_GREEN) | A_BOLD);
-                    mvaddch(physical_row, gutter_digits + 1, ACS_DIAMOND);
-                    attroff(COLOR_PAIR(PAIR_GREEN) | A_BOLD);
-                }
-
+                int mode_col = mode_pair();
+                attron(COLOR_PAIR(mode_col));
+                mvprintw(physical_row, 0, "%*d ", gutter_digits, file_line_index + 1);
+                attroff(COLOR_PAIR(mode_col));
+                attron(COLOR_PAIR(mode_col) | A_BOLD);
+                mvaddch(physical_row, gutter_digits + 1, ACS_DIAMOND);
+                attroff(COLOR_PAIR(mode_col) | A_BOLD);
             } else {
                 mvprintw(physical_row, 0, "%*d ", gutter_digits, file_line_index + 1);
                 mvaddch(physical_row, gutter_digits + 1, ACS_VLINE);
@@ -872,7 +863,9 @@ void draw_screen(void) {
 
         Span spans[MAX_SPANS];
         int nspans = syntax_highlight_enabled ? syntax_spans(file_line_index, line, spans) : 0;
-        static const int tok_pair[] = { 0, 2, 4, 5, 3 };
+        /* TokenType -> colour pair: NORMAL, KEYWORD, STRING, COMMENT, PREPROC. */
+        static const int tok_pair[] = { PAIR_DEFAULT, PAIR_RED, PAIR_MAGENTA,
+                                        PAIR_GREEN, PAIR_CYAN };
 
         if (disp_len > wrap_col - gutter_width) {
             attron(A_DIM);
@@ -927,7 +920,7 @@ void draw_screen(void) {
 
             while (span_idx < nspans && spans[span_idx].end <= j) span_idx++;
 
-            int pair = 0;
+            int pair = PAIR_DEFAULT;
             if (span_idx < nspans && j >= spans[span_idx].start && j < spans[span_idx].end)
                 pair = tok_pair[spans[span_idx].type];
 
@@ -979,20 +972,14 @@ void draw_screen(void) {
         move(LINES -1, 0);
         clrtoeol();
 
-        /* Matches the priority in the gutter rendering block above */
-        if (read_only_mode) {
-            attron(COLOR_PAIR(PAIR_RED) | A_BOLD);
-            printw("[RO Mode]  ");
-            attroff(COLOR_PAIR(PAIR_RED) | A_BOLD);
-        } else if (overwrite_mode) {
-            attron(COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
-            printw("[OW Mode]  ");
-            attroff(COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
-        } else {
-            attron(COLOR_PAIR(PAIR_GREEN) | A_BOLD);
-            printw("[RW Mode]  ");
-            attroff(COLOR_PAIR(PAIR_GREEN) | A_BOLD);
-        }
+        /* Badge text mirrors the ladder in mode_pair(). */
+        int mode_col = mode_pair();
+        const char *badge = "[RW Mode]  ";
+        if (mode_col == PAIR_RED)         badge = "[RO Mode]  ";
+        else if (mode_col == PAIR_YELLOW) badge = "[OW Mode]  ";
+        attron(COLOR_PAIR(mode_col) | A_BOLD);
+        printw("%s", badge);
+        attroff(COLOR_PAIR(mode_col) | A_BOLD);
 
         if (!is_modified) {
             printw("Ln: %d Col: %d | (Ctrl+? for Help)", current_line + 1, vis_col);
