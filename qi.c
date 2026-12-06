@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.76 (2026)
+ * Version: 1.1.77 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -37,7 +37,9 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.76"
+#define VERSION "1.1.77"
+/* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
+#define LONG_LINE_NOTE " (long lines: first 511 bytes)"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -1388,7 +1390,7 @@ void find_text(void) {
         snprintf(status_msg, sizeof(status_msg),
                  "Match %d of %d%s%s [Next: Right/Down | Prev: Left/Up | Enter: Done]",
                  idx + 1, find_hit_count, find_hits_capped ? "+" : "",
-                 find_scan_truncated ? " (long lines: first 511 bytes)" : "");
+                 find_scan_truncated ? LONG_LINE_NOTE : "");
         draw_screen();
 
         int ch = getch();
@@ -1424,6 +1426,7 @@ void replace_text(void) {
     int search_len = strlen(search_str);
     int replace_len = strlen(replace_str);
     int replace_all = 0;
+    int scan_truncated = 0;
 
     save_undo_state_batch(0, line_count);
 
@@ -1440,8 +1443,12 @@ void replace_text(void) {
         current_buf[MAX_LINE_LEN - 1] = '\0';
 
         char lower_line[MAX_LINE_LEN], lower_search[128];
-        int ll = strlen(current_buf);
-        if (ll >= MAX_LINE_LEN) ll = MAX_LINE_LEN - 1;
+        /* Past MAX_LINE_LEN the copy above holds nothing to match against. */
+        int ll = (int)strlen(lines[i]);
+        if (ll >= MAX_LINE_LEN) {
+            ll = MAX_LINE_LEN - 1;
+            scan_truncated = 1;
+        }
 
         for (int j = 0; j < ll; j++)
             lower_line[j] = tolower((unsigned char)current_buf[j]);
@@ -1476,9 +1483,13 @@ void replace_text(void) {
                             find_hit_current = h;
                             break;
                         }
+                    /* Past the hit list: still replaced, just not painted. */
                     snprintf(status_msg, sizeof(status_msg),
-                             "Replace match at Ln %d, Col %d? [y]es / [n]o / [a]ll / [q]uit",
-                             current_line + 1, cursor_x + 1);
+                             "Replace match at Ln %d, Col %d?%s [y]es / [n]o / [a]ll / [q]uit",
+                             current_line + 1, cursor_x + 1,
+                             find_hit_current < 0
+                                 ? " (not highlighted: past the first 500)"
+                                 : "");
                     draw_screen();
 
                     int confirm = getch();
@@ -1490,7 +1501,9 @@ void replace_text(void) {
                     } else if (confirm == 'q' || confirm == 'Q' || confirm == 27) {
                         clear_find_hits();
                         snprintf(status_msg, sizeof(status_msg),
-                                 "Replacement cancelled. Replaced %d occurrence(s).", replacements);
+                                 "Replacement cancelled. Replaced %d occurrence(s).%s",
+                                 replacements,
+                                 scan_truncated ? LONG_LINE_NOTE : "");
                         return;
                     } else {
                         do_replace = 0;
@@ -1534,7 +1547,8 @@ void replace_text(void) {
         find_hit_current = -1;
     }
 
-    snprintf(status_msg, sizeof(status_msg), "Replaced %d occurrence(s).", replacements);
+    snprintf(status_msg, sizeof(status_msg), "Replaced %d occurrence(s).%s",
+             replacements, scan_truncated ? LONG_LINE_NOTE : "");
 }
 
 /* ---------- Line Jump and Processing ---------- */
