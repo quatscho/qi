@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.57 (2026)
+ * Version: 1.1.58 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -33,8 +33,9 @@
 
 #define MAX_LINE_LEN 512
 #define CTRL_KEY(k) ((k) & 0x1f)
-#define UNDO_CAP 500    /* undo/redo ring-buffer capacity */
-#define VERSION "1.1.57"
+#define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
+#define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
+#define VERSION "1.1.58"
 
 /* Define keycodes for ALT/OPT key combos */
 #ifndef KEY_ALT_S
@@ -2459,7 +2460,7 @@ int main(int argc, char *argv[]) {
         strcpy(current_filename, "untitled.txt");
     }
 
-    clock_t last_input_time = 0;
+    struct timespec last_input_time = {0, 0};
     int paste_batch_active = 0;
 
     while (1) {
@@ -2557,11 +2558,16 @@ int main(int argc, char *argv[]) {
             nodelay(stdscr, FALSE);
         }
 
-        clock_t now = clock();
-        double ms_since_last = ((double)(now - last_input_time) / CLOCKS_PER_SEC) * 1000.0;
+        /* Wall-clock gap, not CPU time: the app sits blocked in getch()
+         * between keys, so CPU time makes every keystroke look like a paste. */
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        double ms_since_last = (double)(now.tv_sec - last_input_time.tv_sec) * 1000.0
+                             + (double)(now.tv_nsec - last_input_time.tv_nsec) / 1000000.0;
         last_input_time = now;
 
-        if (!read_only_mode && ms_since_last < 4.0 && ch != CTRL_KEY('u') && ch != CTRL_KEY('y') && last_input_time != 0) {
+        if (!read_only_mode && (is_pasting || ms_since_last < PASTE_GAP_MS)
+            && ch != CTRL_KEY('u') && ch != CTRL_KEY('y')) {
             if (!paste_batch_active) {
                 save_undo_state_batch(current_line, line_count - current_line);
                 paste_batch_active = 1;
