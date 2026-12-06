@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.81 (2026)
+ * Version: 1.1.82 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -37,7 +37,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.81"
+#define VERSION "1.1.82"
 /* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
 #define LONG_LINE_NOTE " (long lines: first 511 bytes)"
 
@@ -650,6 +650,25 @@ static void draw_prompt_line(const char *prompt, const char *buf) {
     refresh();
 }
 
+/* Read the rest of a character whose lead byte is `lead`, keeping the bytes in
+ * `out` until the whole sequence is in hand.  Returns its length, or 0 when a
+ * continuation byte was missing (nothing is stored then), so no prompt can end
+ * up holding half a character.  Both prompt readers use this. */
+static int prompt_read_seq(WINDOW *w, int lead, char *out) {
+    int n = utf8_seq_len((unsigned char)lead);
+    if (n < 2) return 0;
+
+    out[0] = (char)lead;
+    nodelay(w, TRUE);
+    for (int i = 1; i < n; i++) {
+        int c = wgetch(w);
+        if (c == ERR || (c & 0xC0) != 0x80) { nodelay(w, FALSE); return 0; }
+        out[i] = (char)c;
+    }
+    nodelay(w, FALSE);
+    return n;
+}
+
 /* complete enables Tab path completion, for prompts that take a filename. */
 static int prompt_input(const char *prompt, char *buf, size_t buf_size,
                         int digits_only, int complete) {
@@ -704,24 +723,11 @@ static int prompt_input(const char *prompt, char *buf, size_t buf_size,
             hide_path_cands();
             draw_prompt_line(prompt, buf);
         } else if (!digits_only && ch >= 0xC0 && ch <= 0xFF) {
-            /* A non-ASCII character reaches getch() one byte at a time.
-             * Collect the whole sequence before it goes into the buffer, so
-             * half a character can never end up in a search or a path. */
+            /* A non-ASCII character reaches getch() one byte at a time, so it
+             * is read whole before it can enter a search or a path. */
             char seq[4];
-            int seq_len = utf8_seq_len((unsigned char)ch);
-            int ok = 0;
-            if (seq_len > 1 && idx + seq_len < (int)buf_size - 1) {
-                seq[0] = (char)ch;
-                ok = 1;
-                nodelay(stdscr, TRUE);
-                for (int i = 1; i < seq_len; i++) {
-                    int c = getch();
-                    if (c == ERR || (c & 0xC0) != 0x80) { ok = 0; break; }
-                    seq[i] = (char)c;
-                }
-                nodelay(stdscr, FALSE);
-            }
-            if (ok) {
+            int seq_len = prompt_read_seq(stdscr, ch, seq);
+            if (seq_len > 0 && idx + seq_len < (int)buf_size - 1) {
                 memcpy(buf + idx, seq, (size_t)seq_len);
                 idx += seq_len;
                 buf[idx] = '\0';
@@ -2052,8 +2058,8 @@ static char *run_command(const char *cmd, size_t *out_len) {
 
 /* A variant of prompt_input() that draws the prompt inside a WINDOW * on the
  * given row, rather than on the stdscr status bar.  Supports backspace, ESC,
- * Enter, and the full UTF-8 input path.  Returns 1 if the user confirmed, 0
- * if they pressed ESC. */
+ * Enter, and the same whole-sequence UTF-8 reader as prompt_input().  Returns
+ * 1 if the user confirmed, 0 if they pressed ESC. */
 static int prompt_input_win(WINDOW *w, int row, int col, int max_w,
                             const char *prompt, char *buf, size_t buf_size) {
     int idx = 0;   /* byte length of buf */
@@ -2116,25 +2122,16 @@ static int prompt_input_win(WINDOW *w, int row, int col, int max_w,
             break;
         } else if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
             if (idx > 0) {
-                idx--;
-                while (idx > 0 && (buf[idx] & 0xC0) == 0x80) idx--;
+                idx = utf8_prev_start(buf, idx);
                 buf[idx] = '\0';
                 PIWIN_REDRAW();
             }
         } else if (ch >= 0xC0 && ch <= 0xFF) {
-            /* Multi-byte UTF-8 lead byte */
-            unsigned char ub = (unsigned char)ch;
-            int seq_len = (ub & 0xF8) == 0xF0 ? 4 :
-                          (ub & 0xF0) == 0xE0 ? 3 : 2;
-            if (idx + seq_len < (int)buf_size - 1) {
-                buf[idx++] = (char)ch;
-                nodelay(w, TRUE);
-                for (int i = 1; i < seq_len; i++) {
-                    int c = wgetch(w);
-                    if (c == ERR || (c & 0xC0) != 0x80) { idx--; break; }
-                    buf[idx++] = (char)c;
-                }
-                nodelay(w, FALSE);
+            char seq[4];
+            int seq_len = prompt_read_seq(w, ch, seq);
+            if (seq_len > 0 && idx + seq_len < (int)buf_size - 1) {
+                memcpy(buf + idx, seq, (size_t)seq_len);
+                idx += seq_len;
                 buf[idx] = '\0';
                 PIWIN_REDRAW();
             }

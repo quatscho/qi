@@ -265,7 +265,24 @@ check "completion stops on a character boundary" \
     "Enter filename to open (ESC to cancel): 日" "$(row 28)"
 row_has "the candidates are still listed" 27 "日本語.txt"
 
-# ---- 13. ASCII editing is unchanged: one byte per key -----------------
+# ---- 13. The command window takes non-ASCII input too ----------------
+start "printf 'x\n'" 1.5 "$UTF8"
+char 1c                                     # Ctrl+\ opens the command window
+sleep 1.0
+$Q send-keys -t t -l "字"; sleep 0.7
+row_has "the command prompt takes a multi-byte character" 22 "> 字"
+$Q send-keys -t t BSpace; sleep 0.6
+row_lacks "its Backspace removes the whole character" 22 "字"
+# A lead byte, one good continuation and then ASCII: the old reader stored the
+# first two bytes before noticing, leaving half a character in the buffer.  The
+# row looks the same either way (the stray byte draws nothing), but the cursor
+# sits one cell further along when a byte was kept, so both are compared.
+clear="$($Q display -p -t t '#{cursor_x}') $(row 22)"
+$Q send-keys -t t -H e6 97 41; sleep 0.6
+check "a broken sequence leaves the command prompt alone" "$clear" \
+    "$($Q display -p -t t '#{cursor_x}') $(row 22)"
+
+# ---- 14. ASCII editing is unchanged: one byte per key -----------------
 start "printf 'abcdef\nsecond\n'"
 $Q send-keys -t t -N 3 Right; sleep 0.4
 $Q send-keys -t t BSpace; sleep 0.3
