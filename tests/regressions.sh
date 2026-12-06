@@ -230,7 +230,42 @@ char 0d
 sleep 1.0
 check "~ in Save As expands to HOME" "saved body" "$(head -1 "$TMP/home.txt" 2>/dev/null)"
 
-# ---- 12. ASCII editing is unchanged: one byte per key -----------------
+# ---- 12. Find and replace take non-ASCII queries ---------------------
+start "printf '漢字かな\nsecond 字 line\nthird 字 line\n'" 1.8 "$UTF8"
+char 06                                     # Ctrl+F
+$Q send-keys -t t -l "字"; sleep 0.7
+says "the Find prompt takes a multi-byte query" "Find: 字"
+$Q send-keys -t t BSpace; sleep 0.4
+check "prompt Backspace removes the whole character" "Find:" "$(row 28)"
+$Q send-keys -t t -l "字"; sleep 0.5
+char 0d; sleep 1.0
+says "the query matches the non-ASCII text" "Match 1 of 3"
+char 0d; sleep 0.5                          # Enter: done with this find
+
+char 12                                     # Ctrl+R
+$Q send-keys -t t -l "字"; sleep 0.5
+char 0d; sleep 0.7
+$Q send-keys -t t -l "X"; sleep 0.5
+char 0d; sleep 0.8
+$Q send-keys -t t -l "a"; sleep 1.2        # All
+says "replace reports the non-ASCII matches" "Replaced 3 occurrence(s)"
+char 13
+check "the first line holds the replacement" "漢Xかな" "$(saved_line)"
+stays_utf8 "the replaced file is still valid UTF-8" "$TMP/buf.txt"
+
+# 日本語.txt and 日曜.txt agree on 日 and on the lead byte of the next
+# character, so a byte-wise shared prefix stops mid-character.
+stop
+: > "$TMP/日本語.txt"; : > "$TMP/日曜.txt"; printf 'x\n' > "$TMP/buf.txt"
+launch 1.5 "$UTF8"
+char 0f                                     # Ctrl+O
+$Q send-keys -t t -l "日"; sleep 0.5
+char 09; sleep 0.8
+check "completion stops on a character boundary" \
+    "Enter filename to open (ESC to cancel): 日" "$(row 28)"
+row_has "the candidates are still listed" 27 "日本語.txt"
+
+# ---- 13. ASCII editing is unchanged: one byte per key -----------------
 start "printf 'abcdef\nsecond\n'"
 $Q send-keys -t t -N 3 Right; sleep 0.4
 $Q send-keys -t t BSpace; sleep 0.3

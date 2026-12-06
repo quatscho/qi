@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.80 (2026)
+ * Version: 1.1.81 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -37,7 +37,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.80"
+#define VERSION "1.1.81"
 /* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
 #define LONG_LINE_NOTE " (long lines: first 511 bytes)"
 
@@ -604,6 +604,14 @@ static int complete_path(char *buf, size_t buf_size, int idx) {
             while (ins[k] && path_cands[c][k] && ins[k] == path_cands[c][k]) k++;
             ins[k] = '\0';
         }
+        /* Names are compared byte by byte, so the shared prefix can stop in
+         * the middle of a character; end it at the last whole one. */
+        int p = 0, len = (int)strlen(ins);
+        while (p < len) {
+            int n = utf8_seq_len((unsigned char)ins[p]);
+            if (p + n > len) { ins[p] = '\0'; break; }
+            p += n;
+        }
     }
 
     if (before + (int)strlen(ins) < (int)buf_size - 1) {
@@ -689,11 +697,37 @@ static int prompt_input(const char *prompt, char *buf, size_t buf_size,
             }
         } else if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
             if (idx > 0) {
-                idx--;
+                /* One character, not one byte. */
+                idx = utf8_prev_start(buf, idx);
                 buf[idx] = '\0';
             }
             hide_path_cands();
             draw_prompt_line(prompt, buf);
+        } else if (!digits_only && ch >= 0xC0 && ch <= 0xFF) {
+            /* A non-ASCII character reaches getch() one byte at a time.
+             * Collect the whole sequence before it goes into the buffer, so
+             * half a character can never end up in a search or a path. */
+            char seq[4];
+            int seq_len = utf8_seq_len((unsigned char)ch);
+            int ok = 0;
+            if (seq_len > 1 && idx + seq_len < (int)buf_size - 1) {
+                seq[0] = (char)ch;
+                ok = 1;
+                nodelay(stdscr, TRUE);
+                for (int i = 1; i < seq_len; i++) {
+                    int c = getch();
+                    if (c == ERR || (c & 0xC0) != 0x80) { ok = 0; break; }
+                    seq[i] = (char)c;
+                }
+                nodelay(stdscr, FALSE);
+            }
+            if (ok) {
+                memcpy(buf + idx, seq, (size_t)seq_len);
+                idx += seq_len;
+                buf[idx] = '\0';
+                hide_path_cands();
+                draw_prompt_line(prompt, buf);
+            }
         } else if (digits_only ? isdigit((unsigned char)ch) : (ch >= 32 && ch <= 126)) {
             buf[idx++] = (char)ch;
             buf[idx] = '\0';

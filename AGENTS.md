@@ -16,6 +16,7 @@
 - **Always bump the version** (`VERSION` constant in `qi.c` and the comment at the top) for every substantive code change, unless the user explicitly says "don't bump this version" — that instruction applies **only to that specific instance**.
 - **Always produce a versioned tarball** named `qi-X.Y.Z.tar.gz` that extracts to `qi/` after any change that warrants a new tarball.
 - **UTF-8 rule**: The editor is byte-indexed internally. A `utf8_display_width()` helper exists for display-column calculations. When editing any feature that uses `strlen()` for visual-width purposes, convert that call to `utf8_display_width()` / `utf8_display_width_n()` as part of the same change.
+- **Prompts take UTF-8** (`prompt_input`): a non-ASCII key is read as a whole sequence before it enters the buffer, Backspace removes one character, and Tab completion ends its prefix on a character boundary. ASCII stays byte-identical.
 - **Color pairs** are defined in `color.h` / `color.c` via named constants (e.g. `PAIR_YELLOW`, `PAIR_RED`). Do not use raw `COLOR_PAIR(n)` integers in `qi.c` — always use the named constants.
 - **Do not add vertical lines** between the gutter and the text area; the separator is a single `│` character drawn as part of the gutter.
 
