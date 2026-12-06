@@ -59,7 +59,8 @@ CTRL_E=05 CTRL_U=15 CTRL_Y=19
 # test content never contains a run of two spaces, so the first such run ends
 # the text.
 text_line() { $Q capture-pane -p -t t | sed -n '3p' | sed 's/^[^a-zA-Z]*//; s/  .*$//'; }
-status_line() { $Q capture-pane -p -t t | grep -om1 'Nothing to redo!'; }
+status_line() { $Q capture-pane -p -t t | grep -oE 'Nothing to (redo|undo)!' | head -1; }
+file_lines() { $Q capture-pane -p -t t | sed -n '1p' | sed 's/[^0-9]//g'; }
 leading_a() { text_line | grep -o '^a*' | tr -d '\n' | wc -c | tr -d ' '; }
 pane_rss() { ps -o rss= -p "$($Q list-panes -F '#{pane_pid}')" | tr -d ' '; }
 
@@ -128,6 +129,30 @@ else
     printf 'FAIL over budget: no snapshot is built (RSS +%s KB, wanted well under 20000)\n' "$grew"
     fails=$((fails + 1))
 fi
+
+# ---- 5. a bulk undo on a buffer already past the budget --------------
+# Ctrl+D records the whole buffer, which here is larger than the budget, so the
+# redo state for undoing it cannot be kept: the undo works, redo does not, and
+# the history is then spent.  This is why a buffer cannot grow past the budget
+# with redo history still pending.
+start_big 34000 3                      # ~34 MB
+full=$(file_lines)
+key 04                                 # Ctrl+D asks for a range
+$Q send-keys -t t -l "2-6000"; sleep 0.6
+key 0d                                 # Enter
+shrunk=$(file_lines)
+if [ "$shrunk" -lt "$full" ]; then
+    printf 'ok   over budget: a bulk delete shrinks the buffer (%s -> %s lines)\n' "$full" "$shrunk"
+else
+    printf 'FAIL over budget: a bulk delete shrinks the buffer (%s -> %s lines)\n' "$full" "$shrunk"
+    fails=$((fails + 1))
+fi
+key $CTRL_U
+check "over budget: the bulk undo restores the buffer" "$full" "$(file_lines)"
+key $CTRL_Y
+check "over budget: no redo state survived the bulk undo" "Nothing to redo!" "$(status_line)"
+key $CTRL_U
+check "over budget: the history is spent" "Nothing to undo!" "$(status_line)"
 
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
