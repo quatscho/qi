@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.79 (2026)
+ * Version: 1.1.80 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -37,7 +37,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.79"
+#define VERSION "1.1.80"
 /* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
 #define LONG_LINE_NOTE " (long lines: first 511 bytes)"
 
@@ -831,6 +831,14 @@ static void record_bulk(int start, int count) {
         op.bulk_lines[i] = xstrdup(lines[start + i]);
     op.saved_line = current_line; op.saved_col = cursor_x;
     push_undo(&op);
+}
+
+/* Record the deletion of `nbytes` at col. A single byte keeps its cheap
+ * per-character record; a longer sequence needs a line snapshot, because
+ * per-byte OP_CHAR_DEL records do not compose over a multi-byte range. */
+static void record_delete(int line, int col, int nbytes) {
+    if (nbytes == 1) record_char_del(line, col, lines[line][col]);
+    else record_bulk(line, 1);
 }
 
 void save_undo_state_single(int line_idx) { record_bulk(line_idx, 1); }
@@ -2636,12 +2644,13 @@ static void handle_backspace(void) {
     if (read_only_mode) {
         snprintf(status_msg, sizeof(status_msg), "File is Read-Only! Cannot modify.");
     } else if (cursor_x > 0) {
-        record_char_del(current_line, cursor_x - 1, lines[current_line][cursor_x - 1]);
+        int start = utf8_prev_start(lines[current_line], cursor_x);
         int len = strlen(lines[current_line]);
-        memmove(lines[current_line] + cursor_x - 1,
+        record_delete(current_line, start, cursor_x - start);
+        memmove(lines[current_line] + start,
                 lines[current_line] + cursor_x,
                 len - cursor_x + 1);
-        cursor_x--; is_modified = 1;
+        cursor_x = start; is_modified = 1;
     } else if (current_line > 0) {
         int target = current_line - 1;
         int target_len = strlen(lines[target]);
@@ -2666,10 +2675,12 @@ static void handle_delete_key(void) {
     } else {
         int len = strlen(lines[current_line]);
         if (cursor_x < len) {
-            record_char_del(current_line, cursor_x, lines[current_line][cursor_x]);
+            int nbytes = utf8_seq_len((unsigned char)lines[current_line][cursor_x]);
+            if (cursor_x + nbytes > len) nbytes = len - cursor_x;
+            record_delete(current_line, cursor_x, nbytes);
             memmove(lines[current_line] + cursor_x,
-                    lines[current_line] + cursor_x + 1,
-                    len - cursor_x);
+                    lines[current_line] + cursor_x + nbytes,
+                    len - cursor_x - nbytes + 1);
             is_modified = 1;
         } else if (current_line < line_count - 1) {
             int next = current_line + 1;
