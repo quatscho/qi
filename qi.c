@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.58 (2026)
+ * Version: 1.1.59 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -35,7 +35,7 @@
 #define CTRL_KEY(k) ((k) & 0x1f)
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.58"
+#define VERSION "1.1.59"
 
 /* Define keycodes for ALT/OPT key combos */
 #ifndef KEY_ALT_S
@@ -1639,11 +1639,39 @@ static char **split_lines(char *src, int *count) {
     return lines;
 }
 
+/* Draw the popup frame and its centred title.  flanked adds the ├ / ┤ caps
+ * used by the main prompt; the git sub-prompts draw a bare title. */
+static void draw_cmd_frame(WINDOW *w, int win_w, const char *title, int flanked) {
+    werase(w);
+    box(w, 0, 0);
+    int tlen = (int)strlen(title);
+    int tx   = (win_w - tlen) / 2;
+    if (flanked) {
+        mvwaddch(w, 0, tx - 1,    ACS_RTEE);
+        mvwaddch(w, 0, tx + tlen, ACS_LTEE);
+    }
+    wattron(w, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
+    mvwprintw(w, 0, tx, "%s", title);
+    wattroff(w, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
+}
+
+/* Horizontal rule with ├ / ┤ caps across the popup width. */
+static void draw_cmd_rule(WINDOW *w, int row, int win_w) {
+    for (int x = 1; x < win_w - 1; x++)
+        mvwaddch(w, row, x, ACS_HLINE);
+    mvwaddch(w, row, 0,         ACS_LTEE);
+    mvwaddch(w, row, win_w - 1, ACS_RTEE);
+}
+
+/* One dim line of text, starting at column 2. */
+static void draw_dim_text(WINDOW *w, int row, const char *text) {
+    wattron(w, A_DIM);
+    mvwprintw(w, row, 2, "%s", text);
+    wattroff(w, A_DIM);
+}
+
 void show_command_window(const char *prefill) {
-    int git_mode = (strncmp(prefill, "git ", 4) == 0 || strcmp(prefill, "git") == 0
-                    || prefill[0] == '\0' /* free-form — no git shortcuts */ ? 0 : 0);
-    /* Determine git mode: prefill starts with "git " */
-    git_mode = (strncmp(prefill, "git ", 4) == 0);
+    int git_mode = (strncmp(prefill, "git ", 4) == 0);
 
     /* Window dimensions: 80% wide, 70% tall, min 40x12 */
     int win_w = (COLS  * 4) / 5;  if (win_w < 40) win_w = 40;
@@ -1661,11 +1689,6 @@ void show_command_window(const char *prefill) {
     int prompt_y = win_h - 2;
     int inner_w  = win_w - 4;  /* usable width inside the border */
 
-    char cmd_buf[512] = "";
-    /* Pre-fill the command buffer */
-    if (prefill && *prefill)
-        snprintf(cmd_buf, sizeof(cmd_buf), "%s", prefill);
-
     char  *out_buf   = NULL;   /* heap buffer from run_command() */
     char **out_lines = NULL;   /* array of line pointers into out_buf */
     int    out_count = 0;      /* number of output lines */
@@ -1673,20 +1696,7 @@ void show_command_window(const char *prefill) {
     int    ran       = 0;      /* 1 after a command has been run */
 
     for (;;) {
-        werase(cw);
-        box(cw, 0, 0);
-
-        /* Title */
-        {
-            const char *title = git_mode ? " GIT " : " COMMAND ";
-            int tlen = (int)strlen(title);
-            int tx   = (win_w - tlen) / 2;
-            mvwaddch(cw, 0, tx - 1,    ACS_RTEE);
-            mvwaddch(cw, 0, tx + tlen, ACS_LTEE);
-            wattron(cw, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
-            mvwprintw(cw, 0, tx, "%s", title);
-            wattroff(cw, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
-        }
+        draw_cmd_frame(cw, win_w, git_mode ? " GIT " : " COMMAND ", 1);
 
         /* Output body */
         if (ran) {
@@ -1715,20 +1725,10 @@ void show_command_window(const char *prefill) {
             wattroff(cw, A_DIM);
         }
 
-        /* Separator line above footer */
-        for (int x = 1; x < win_w - 1; x++)
-            mvwaddch(cw, win_h - 3, x, ACS_HLINE);
-        mvwaddch(cw, win_h - 3, 0,         ACS_LTEE);
-        mvwaddch(cw, win_h - 3, win_w - 1, ACS_RTEE);
-
-        /* Footer: git shortcuts or generic hint */
-        wattron(cw, A_DIM);
-        if (git_mode)
-            mvwprintw(cw, win_h - 3 + 1, 2,
-                      "s status  l log  d diff  a add  c commit  p push");
-        else
-            mvwprintw(cw, win_h - 3 + 1, 2, "Enter to run  ESC to close");
-        wattroff(cw, A_DIM);
+        draw_cmd_rule(cw, win_h - 3, win_w);
+        draw_dim_text(cw, win_h - 2, git_mode
+                      ? "s status  l log  d diff  a add  c commit  p push"
+                      : "Enter to run  ESC to close");
 
         wrefresh(cw);
 
@@ -1753,13 +1753,8 @@ void show_command_window(const char *prefill) {
             else if (sc == 'a') {
                 /* Prompt for path(s) to stage, e.g. "." or "qi.c" */
                 char path[256] = "";
-                werase(cw); box(cw, 0, 0);
-                wattron(cw, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
-                mvwprintw(cw, 0, (win_w - 5) / 2, " GIT ");
-                wattroff(cw, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
-                wattron(cw, A_DIM);
-                mvwprintw(cw, 2, 2, "Path to stage (e.g. .  qi.c  subdir/file.c):");
-                wattroff(cw, A_DIM);
+                draw_cmd_frame(cw, win_w, " GIT ", 0);
+                draw_dim_text(cw, 2, "Path to stage (e.g. .  qi.c  subdir/file.c):");
                 wrefresh(cw);
                 if (prompt_input_win(cw, 4, 2, inner_w, "add: ", path, sizeof(path)) && path[0]) {
                     snprintf(new_cmd, sizeof(new_cmd), "git add %s", path);
@@ -1772,13 +1767,8 @@ void show_command_window(const char *prefill) {
             else if (sc == 'c') {
                 /* Inline commit: prompt for message then run git commit -m */
                 char msg[256] = "";
-                werase(cw); box(cw, 0, 0);
-                wattron(cw, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
-                mvwprintw(cw, 0, (win_w - 5) / 2, " GIT ");
-                wattroff(cw, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
-                wattron(cw, A_DIM);
-                mvwprintw(cw, 2, 2, "Enter commit message (ESC to cancel):");
-                wattroff(cw, A_DIM);
+                draw_cmd_frame(cw, win_w, " GIT ", 0);
+                draw_dim_text(cw, 2, "Enter commit message (ESC to cancel):");
                 wrefresh(cw);
                 if (prompt_input_win(cw, 4, 2, inner_w, "msg: ", msg, sizeof(msg)) && msg[0]) {
                     snprintf(new_cmd, sizeof(new_cmd), "git commit -m \"%s\"", msg);
@@ -1805,8 +1795,7 @@ void show_command_window(const char *prefill) {
         scroll    = 0;
         ran       = 1;
 
-        size_t out_len = 0;
-        out_buf = run_command(shell_cmd, &out_len);
+        out_buf = run_command(shell_cmd, NULL);
         if (out_buf) {
             out_lines = split_lines(out_buf, &out_count);
         }
@@ -1818,20 +1807,7 @@ void show_command_window(const char *prefill) {
         /* Show output; let user scroll or press any non-arrow key to
          * run another command or close. */
         for (;;) {
-            werase(cw);
-            box(cw, 0, 0);
-
-            /* Title */
-            {
-                const char *title = git_mode ? " GIT " : " COMMAND ";
-                int tlen = (int)strlen(title);
-                int tx   = (win_w - tlen) / 2;
-                mvwaddch(cw, 0, tx - 1,    ACS_RTEE);
-                mvwaddch(cw, 0, tx + tlen, ACS_LTEE);
-                wattron(cw, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
-                mvwprintw(cw, 0, tx, "%s", title);
-                wattroff(cw, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
-            }
+            draw_cmd_frame(cw, win_w, git_mode ? " GIT " : " COMMAND ", 1);
 
             /* Command echo */
             wattron(cw, A_DIM);
@@ -1851,15 +1827,9 @@ void show_command_window(const char *prefill) {
             if (scroll + body_h - 1 < out_count)
                 mvwprintw(cw, body_h, win_w - 4, " v ");
 
-            /* Separator + footer */
-            for (int x = 1; x < win_w - 1; x++)
-                mvwaddch(cw, win_h - 3, x, ACS_HLINE);
-            mvwaddch(cw, win_h - 3, 0,         ACS_LTEE);
-            mvwaddch(cw, win_h - 3, win_w - 1, ACS_RTEE);
-            wattron(cw, A_DIM);
-            mvwprintw(cw, win_h - 2, 2,
-                      "Arrow keys to scroll  |  Enter for new command  |  ESC to close");
-            wattroff(cw, A_DIM);
+            draw_cmd_rule(cw, win_h - 3, win_w);
+            draw_dim_text(cw, win_h - 2,
+                          "Arrow keys to scroll  |  Enter for new command  |  ESC to close");
 
             wrefresh(cw);
 
