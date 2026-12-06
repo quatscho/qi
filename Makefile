@@ -42,6 +42,7 @@ endif
 # Regression checks; drives the built binary through a terminal (needs tmux).
 check: $(TARGET)
 	./tests/undo_redo.sh ./$(TARGET)
+	./tests/regressions.sh ./$(TARGET)
 
 install: $(TARGET)
 	mkdir -p $(INSTALL_DIR)

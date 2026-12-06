@@ -1,0 +1,145 @@
+#!/bin/sh
+# Regression checks for the search limits, wrapped-line motion and UTF-8
+# editing added in 1.1.76-1.1.80.
+#
+# Usage: tests/regressions.sh [path-to-qi]     (default: ./qi)
+#
+# Each check drives the editor through a real terminal and asserts on what it
+# printed (the status row) or on the file it saved, because these behaviours
+# fail silently: the editor keeps working, it just gives the wrong answer.
+# Cursor keys are sent as tmux key names, and the UTF-8 fixtures are compared
+# byte for byte, so nothing here depends on the terminal or the locale.
+
+set -u
+
+QI=${1:-./qi}
+TMP=$(mktemp -d) || exit 1
+Q="tmux -L qi-regress-$$"
+
+# The editor runs from inside $TMP, so the binary needs an absolute path.
+QI=$(cd "$(dirname "$QI")" 2>/dev/null && pwd)/$(basename "$QI")
+
+cleanup() { $Q kill-server 2>/dev/null; rm -rf "$TMP"; }
+trap cleanup EXIT INT TERM
+guard() { echo "check: $1" >&2; exit 1; }
+
+command -v tmux >/dev/null 2>&1 || guard "tmux is required for these tests"
+[ -x "$QI" ] || guard "no executable at '$QI' (run make first)"
+
+fails=0
+UTF8="LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8"
+
+# Kill first: qi saves a modified buffer when the terminal goes away, and that
+# write would land on the fixture written next.
+stop() { $Q kill-server 2>/dev/null; sleep 0.3; }
+
+launch() { # $1 = seconds to let the editor draw, $2 = extra environment
+    $Q new-session -d -s t -x 120 -y 29 \
+        "cd $TMP && ${2:-} TERM=xterm-256color $QI buf.txt"
+    sleep "$1"
+    $Q has-session -t t 2>/dev/null || guard "could not start $QI"
+}
+
+# Fresh buffer from the shell command in $1.
+start() { stop; sh -c "$1" > "$TMP/buf.txt"; launch "${2:-1.3}" "${3:-}"; }
+
+# The message row (the editor is 29 rows tall) and the saved first line.
+status() { $Q capture-pane -p -t t | tail -1; }
+saved_line() { head -1 "$TMP/buf.txt" | tr -d '\012'; }
+char()  { $Q send-keys -t t -H "$1"; sleep 0.4; }     # a control key by code
+find_in() { char 06; $Q send-keys -t t -l "$1"; sleep 0.3; char 0d; sleep "${2:-1.2}"; }
+
+check() { # name, expected, actual
+    if [ "$2" = "$3" ]; then
+        printf 'ok   %s\n' "$1"
+    else
+        printf 'FAIL %s\n       expected: %s\n       actual:   %s\n' "$1" "$2" "$3"
+        fails=$((fails + 1))
+    fi
+}
+
+# Status row contains $2.
+says() { # name, needle
+    case "$(status)" in
+        *"$2"*) printf 'ok   %s\n' "$1" ;;
+        *) printf 'FAIL %s\n       wanted: %s\n       status: %s\n' "$1" "$2" "$(status)"
+           fails=$((fails + 1)) ;;
+    esac
+}
+
+stays_utf8() { # name, file
+    if iconv -f UTF-8 -t UTF-8 < "$2" > /dev/null 2>&1; then
+        printf 'ok   %s\n' "$1"
+    else
+        printf 'FAIL %s (the saved bytes are not valid UTF-8)\n' "$1"
+        fails=$((fails + 1))
+    fi
+}
+
+rows250='BEGIN { s = ""; for (i = 0; i < 250; i++) s = s "a"; print s; for (i = 2; i <= 19; i++) print "line " i }'
+many600='BEGIN { for (i = 1; i <= 600; i++) print "hit " i }'
+tail600='BEGIN { s = ""; for (i = 0; i < 600; i++) s = s "a"; print s "needle" }'
+
+# ---- 1. Find stops at 500 matches and says so ---------------------------
+start "awk '$many600'"
+find_in hit 1.6
+says "find reports the 500-match cap" "500+"
+char 1b                                    # leave the match walk
+
+# ---- 2. A match past byte 511 of a long line is not silently missed -----
+start "awk '$tail600'"
+find_in needle 1.0
+says "a match past the line cut explains itself" "only the first 511 bytes were searched"
+
+# ---- 3. Replace reports the same cut on its outcome line ---------------
+start "awk 'BEGIN { s = \"\"; for (i = 0; i < 600; i++) s = s \"a\"; print \"needle \" s }'"
+char 12                                    # Ctrl+R
+$Q send-keys -t t -l "needle"; sleep 0.3; char 0d; sleep 0.4
+$Q send-keys -t t -l "Z"; sleep 0.3; char 0d; sleep 0.5
+$Q send-keys -t t -l "a"; sleep 1.0        # replace all
+says "replace reports the long-line cut" "(long lines: first 511 bytes)"
+
+# ---- 4. Down walks the rows of a wrapped line before leaving it --------
+start "awk '$rows250'"
+$Q send-keys -t t Down; sleep 0.4
+says "Down walks one row of the wrapped line" "Ln: 1"
+$Q send-keys -t t Down; sleep 0.3
+$Q send-keys -t t Down; sleep 0.4
+says "the third Down reaches the next line" "Ln: 2"
+
+# ---- 5. Backspace takes a whole character, not one of its bytes -------
+# "漢字かな": two Rights and one Backspace must leave "漢かな".
+start "printf '漢字かな\nnext\n'" 1.6 "$UTF8"
+$Q send-keys -t t -N 2 Right; sleep 0.5
+$Q send-keys -t t BSpace; sleep 0.5
+char 13                                    # Ctrl+S
+check "backspace removes the whole character" "漢かな" "$(saved_line)"
+stays_utf8 "the line after backspace is still valid UTF-8" "$TMP/buf.txt"
+
+# ---- 6. Delete takes the character under the cursor ------------------
+start "printf '漢字かな\nnext\n'" 1.6 "$UTF8"
+$Q send-keys -t t DC; sleep 0.5
+char 13
+check "Delete removes the whole character" "字かな" "$(saved_line)"
+
+# ---- 7. Undo restores a multi-byte delete ----------------------------
+start "printf '漢字かな\nnext\n'" 1.6 "$UTF8"
+$Q send-keys -t t -N 2 Right; sleep 0.4
+$Q send-keys -t t BSpace; sleep 0.4
+char 15                                    # Ctrl+U
+char 13
+check "undo restores the deleted character" "漢字かな" "$(saved_line)"
+
+# ---- 8. ASCII editing is unchanged: one byte per key -----------------
+start "printf 'abcdef\nsecond\n'"
+$Q send-keys -t t -N 3 Right; sleep 0.4
+$Q send-keys -t t BSpace; sleep 0.3
+$Q send-keys -t t DC; sleep 0.3
+char 13
+check "ASCII: backspace and Delete still remove one byte" "abef" "$(saved_line)"
+
+if [ "$fails" -ne 0 ]; then
+    echo "check: $fails failure(s)" >&2
+    exit 1
+fi
+echo "check: all regression checks passed"
