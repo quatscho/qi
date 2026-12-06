@@ -139,6 +139,27 @@ click() { # $1 = 1-based screen row, $2 = 1-based column
 }
 cursor_row() { $Q display -p -t t '#{cursor_y}'; }
 screen_has() { $Q capture-pane -p -t t | grep -c "$1" | tr -d ' '; }
+row() { $Q capture-pane -p -t t | sed -n "$1p"; }
+row_has() { # name, screen row, needle
+    if $Q capture-pane -p -t t | sed -n "$2p" | grep -q -- "$3"; then
+        printf 'ok   %s\n' "$1"
+    else
+        printf 'FAIL %s\n       wanted on row %s: %s\n       row: %s\n' "$1" "$2" "$3" \
+            "$($Q capture-pane -p -t t | sed -n "$2p")"
+        fails=$((fails + 1))
+    fi
+}
+row_lacks() { # name, screen row, needle
+    if $Q capture-pane -p -t t | sed -n "$2p" | grep -q -- "$3"; then
+        printf 'FAIL %s (row %s still shows %s)\n' "$1" "$2" "$3"
+        fails=$((fails + 1))
+    else
+        printf 'ok   %s\n' "$1"
+    fi
+}
+
+# Alt+S is the escape sequence \033s, bound with define_key() at startup.
+alt_s() { $Q send-keys -t t -l "$(printf '\033s')"; sleep 0.7; }
 
 # Row 4 of the screen (0-based 3) is the row drawn for the second line when the
 # first line exactly fills the text width. Clicking there must select line 2:
@@ -162,7 +183,54 @@ sleep 0.8
 check "help window lists Tab completion" 1 "$(screen_has 'Complete paths in prompts')"
 check "help window still shows the FILE section" 1 "$(screen_has 'Open file')"
 
-# ---- 10. ASCII editing is unchanged: one byte per key -----------------
+# ---- 10. Tab completes paths in the Open prompt ---------------------
+# capture-pane drops the empty last row, so the prompt is row 28 and the
+# candidate list row 27; row 1 is the title bar, which names the file opened.
+stop
+: > "$TMP/alpha.txt"; : > "$TMP/alphabet.txt"; : > "$TMP/beta.txt"
+printf 'buffer\n' > "$TMP/buf.txt"
+launch 1.4
+char 0f                                     # Ctrl+O
+$Q send-keys -t t -l "al"; sleep 0.4
+char 09                                     # Tab
+sleep 0.6
+check "the candidate row lists both matches" "Tab: alpha.txt alphabet.txt" "$(row 27)"
+says "Tab completes to the shared prefix" "cancel): alpha"
+$Q send-keys -t t -l "b"; sleep 0.3
+char 09
+says "Tab completes a unique name in full" "cancel): alphabet.txt"
+char 0d
+sleep 1.0
+row_has "the completed name opens that file" 1 "File: alphabet.txt"
+
+# One ESC puts the candidate list away and leaves the prompt standing.
+char 0f
+$Q send-keys -t t -l "al"; sleep 0.4
+char 09
+sleep 0.5
+char 1b                                     # ESC
+sleep 0.4
+row_lacks "the first ESC clears the candidate row" 27 "alpha.txt"
+says "the first ESC keeps the prompt" "cancel): alpha"
+
+# ---- 11. Tab completion and ~ in the Save As prompt ------------------
+# HOME is pointed at the fixture directory, so "~/home.txt" must land there.
+start "printf 'saved body\n'; : > \"$TMP/savename.txt\"" 1.4 "HOME=$TMP"
+alt_s
+says "Alt+S opens the Save As prompt" "Save As:"
+$Q send-keys -t t -l "save"; sleep 0.3
+char 09
+says "Tab completes the Save As name" "Save As: savename.txt"
+char 0d
+sleep 1.0
+check "the buffer is written under the completed name" "saved body" "$(head -1 "$TMP/savename.txt")"
+alt_s
+$Q send-keys -t t -l "~/home.txt"; sleep 0.3
+char 0d
+sleep 1.0
+check "~ in Save As expands to HOME" "saved body" "$(head -1 "$TMP/home.txt" 2>/dev/null)"
+
+# ---- 12. ASCII editing is unchanged: one byte per key -----------------
 start "printf 'abcdef\nsecond\n'"
 $Q send-keys -t t -N 3 Right; sleep 0.4
 $Q send-keys -t t BSpace; sleep 0.3
