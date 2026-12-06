@@ -4,7 +4,7 @@
 
 **qi** (pronounced *key*) is a lightweight, ncurses-based terminal text editor written in C. It targets macOS and Linux and emphasises simplicity, low memory use, and support for files of any size.
 
-- **Current version**: 1.1.45
+- **Current version**: 1.1.74
 - **License**: GPL v3 (as of v1.1.9; earlier versions are proprietary)
 - **Author**: Christopher Camacho
 - **Repository**: https://github.com/quatscho/qi
@@ -47,7 +47,7 @@
 
 | Symbol | Value / Type | Purpose |
 |---|---|---|
-| `VERSION` | `"1.1.45"` | Version string shown in title bar and `--version` |
+| `VERSION` | `"1.1.74"` | Version string shown in title bar and `--version` |
 | `MAX_LINE_LEN` | 512 | Maximum bytes per line |
 | `MAX_UNDO` / `UNDO_CAP` | 500 | Undo/redo ring buffer capacity |
 | `UNDO_BUDGET_BYTES` | 32 MB | Cap on the bytes held by both rings together |
@@ -116,6 +116,15 @@ Invoking the binary as `view` or `roqi` also enables read-only mode automaticall
 | Tab | Indent (4 spaces; 1 true tab in Makefiles) |
 | Shift+Tab | Dedent |
 | Ctrl+X | Toggle overwrite mode |
+
+### Path Completion
+
+In the **Ctrl+O** and **Save As** prompts:
+
+| Key | Action |
+|---|---|
+| Tab | Complete the name under the cursor against the directory part of the input (the working directory when there is none) |
+| ESC | Put the candidate list away (a second ESC cancels the prompt) |
 
 ### Search & Replace
 | Key | Action |
@@ -188,6 +197,7 @@ The help window is a scrollable ncurses popup. The top border uses `ACS_RTEE` (`
 
 - **UTF-8**: `utf8_display_width(str)` and `utf8_display_width_n(str, n)` use `wcwidth()` for correct column counting. `setlocale(LC_ALL, "")` is called at startup. `_XOPEN_SOURCE 700` is defined at the top of `qi.c` to expose `wcwidth()`.
 - **Undo system**: Ring buffer (`MAX_UNDO = 500`). Operations: `OP_CHAR_INS`, `OP_CHAR_DEL`, `OP_LINE_SPLIT`, `OP_LINE_JOIN`, `OP_BULK`. Character edits are stored as deltas; paste batching groups rapid insertions into one `OP_BULK` record. Every undo and every redo also stores a **whole-buffer snapshot** (`op_from_buffer()`), so a snapshot costs the buffer's size, not the size of the edit. History is bounded twice: 500 entries, and `UNDO_BUDGET_BYTES` (32 MB) of counted bytes across both rings. When the budget is exceeded, `trim_history()` drops the oldest entries of whichever ring holds more bytes — a character edit costs 40 bytes and a snapshot costs the whole buffer, so trimming the small ring first would throw away hundreds of undo steps and free nothing. Small files keep the full 500 steps; a 1 MB buffer keeps roughly 22 snapshots. A snapshot that could not fit the whole budget is never built (`snapshot_bytes()` checks first), so in a file larger than 32 MB **redo is unavailable** — Ctrl+Y reports "Nothing to redo!" — while undo still works, because its records are per-edit deltas.
+- **Path completion**: `prompt_input()` takes a `complete` flag that only Ctrl+O and Save As set. Tab completes the name after the last `/` against that directory: the whole name when it is unique, otherwise the longest common prefix, with up to `PATH_CAND_MAX` candidates listed on the row above the prompt. Directories keep a trailing `/` so the next Tab descends; hidden entries only match when the name starts with `.`; a Tab with no candidate just beeps. The first ESC dismisses a visible list and leaves the prompt standing, a second ESC cancels. A leading `~` (alone or before a slash) is `$HOME` (`expand_home()`): the prompt keeps the short form and only the filesystem sees the expanded path, both while completing and when the name is opened or saved. `~user` is not expanded.
 - **Search highlighting**: `collect_find_hits()` fills `find_hits[]` (up to `MAX_FIND_HITS`, in line/column order) and `draw_screen()` paints them: every hit with `PAIR_FIND`, the current one with `PAIR_FIND_CUR`. `find_text()` steps through them (the accepted hit stays marked); `replace_text()` uses the same list, marks the match it is asking about, and drops a line's hits once that line has been rewritten. Any edit, undo, redo or file load clears them (`clear_find_hits()`); ESC or a cancelled replace clears them without leaving a marker.
 - **External file change detection**: `stat()` is called each main loop iteration; if `st_mtime` differs from `file_mtime`, the user is prompted to reload.
 - **SIGTERM / SIGHUP**: Handler sets `got_fatal_signal`; main loop saves if modified and exits cleanly.

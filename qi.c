@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.73 (2026)
+ * Version: 1.1.75 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -24,6 +24,7 @@
 #include <time.h>
 #include <signal.h>
 #include <sys/stat.h>
+#include <dirent.h>
 #include <locale.h>
 #include <wchar.h>
 #include <errno.h>
@@ -36,7 +37,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.73"
+#define VERSION "1.1.75"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -340,15 +341,167 @@ static void remove_line_at(int i) {
 }
 
 /* ---------- Interactive Input Helper ---------- */
-static int prompt_input(const char *prompt, char *buf, size_t buf_size, int digits_only) {
-    int idx = 0;
-    buf[0] = '\0';
-    int prompt_len = (int)strlen(prompt);
+/* ---------- Path completion (Ctrl+O and Save As) ---------- */
 
-    noecho();
-    mvprintw(LINES - 1, 0, "%s", prompt);
+#define PATH_CAND_MAX 128
+#define PATH_NAME_MAX 256
+
+static char path_cands[PATH_CAND_MAX][PATH_NAME_MAX];
+static int path_cands_visible = 0;
+
+/* Candidates live on the row above the prompt, whose normal contents (the
+ * status bar) the next draw_screen() restores. */
+static void hide_path_cands(void) {
+    if (!path_cands_visible) return;
+    path_cands_visible = 0;
+    move(LINES - 2, 0);
     clrtoeol();
     refresh();
+}
+
+/* Split buf where the name being completed starts: dir keeps its trailing
+ * slash (or is empty), name points into buf. */
+static void split_path(const char *buf, char *dir, size_t dir_size,
+                       const char **name) {
+    const char *slash = strrchr(buf, '/');
+    if (slash) {
+        size_t n = (size_t)(slash - buf) + 1;
+        if (n >= dir_size) n = dir_size - 1;
+        memcpy(dir, buf, n);
+        dir[n] = '\0';
+        *name = slash + 1;
+    } else {
+        dir[0] = '\0';
+        *name = buf;
+    }
+}
+
+/* A leading ~ (alone or before a slash) is $HOME; ~user is left alone. The
+ * prompt keeps the short form, everything that touches the filesystem uses
+ * this. */
+static void expand_home(const char *path, char *out, size_t out_size) {
+    if (path[0] != '~' || (path[1] != '\0' && path[1] != '/')) {
+        snprintf(out, out_size, "%s", path);
+        return;
+    }
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) {
+        snprintf(out, out_size, "%s", path);
+        return;
+    }
+    snprintf(out, out_size, "%s%s", home, path + 1);
+}
+
+static int path_cand_cmp(const void *a, const void *b) {
+    return strcmp((const char *)a, (const char *)b);
+}
+
+/* Entries of dir (the working directory when dir is empty) that start with
+ * name, sorted; directories keep a trailing '/'. Hidden entries only show when
+ * the name starts with '.', as in a shell. */
+static int collect_path_cands(const char *dir, const char *name) {
+    char real[PATH_NAME_MAX * 2];
+    expand_home(dir, real, sizeof(real));
+    DIR *d = opendir(real[0] ? real : ".");
+    if (!d) return 0;
+
+    int found = 0;
+    size_t nlen = strlen(name);
+    struct dirent *ent;
+    while (found < PATH_CAND_MAX && (ent = readdir(d)) != NULL) {
+        const char *nm = ent->d_name;
+        if (nm[0] == '.' && name[0] != '.') continue;
+        if (strncmp(nm, name, nlen) != 0) continue;
+
+        char full[PATH_NAME_MAX * 2];
+        struct stat st;
+        snprintf(full, sizeof(full), "%s%s", real, nm);
+        int is_dir = (stat(full, &st) == 0 && S_ISDIR(st.st_mode));
+        snprintf(path_cands[found], PATH_NAME_MAX, "%s%s", nm,
+                 is_dir ? "/" : "");
+        found++;
+    }
+    closedir(d);
+    qsort(path_cands, (size_t)found, PATH_NAME_MAX, path_cand_cmp);
+    return found;
+}
+
+/* Complete the name under the cursor in buf; returns the new length. Inserts
+ * the whole name when it is unique, otherwise the longest common prefix of the
+ * candidates and lists them above the prompt. */
+static int complete_path(char *buf, size_t buf_size, int idx) {
+    if (idx == 1 && buf[0] == '~' && idx + 1 < (int)buf_size - 1) {
+        /* Tab on a bare ~ descends into the home directory. */
+        buf[1] = '/';
+        buf[2] = '\0';
+        idx = 2;
+    }
+
+    char dir[PATH_NAME_MAX];
+    const char *name;
+    split_path(buf, dir, sizeof(dir), &name);
+
+    int before = idx - (int)strlen(name);
+    int found = collect_path_cands(dir, name);
+    if (found == 0) {
+        beep();
+        return idx;
+    }
+
+    char ins[PATH_NAME_MAX];
+    snprintf(ins, sizeof(ins), "%s", path_cands[0]);
+    if (found > 1) {
+        for (int c = 1; c < found; c++) {
+            size_t k = 0;
+            while (ins[k] && path_cands[c][k] && ins[k] == path_cands[c][k]) k++;
+            ins[k] = '\0';
+        }
+    }
+
+    if (before + (int)strlen(ins) < (int)buf_size - 1) {
+        memcpy(buf + before, ins, strlen(ins) + 1);
+        idx = before + (int)strlen(ins);
+    }
+
+    if (found == 1) {
+        hide_path_cands();
+        return idx;
+    }
+
+    char line[2048];
+    int n = snprintf(line, sizeof(line), "Tab:");
+    for (int c = 0; c < found; c++) {
+        if (n + (int)strlen(path_cands[c]) + 1 > COLS - 1) {
+            snprintf(line + n, sizeof(line) - (size_t)n, " ...");
+            break;
+        }
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " %s", path_cands[c]);
+    }
+    move(LINES - 2, 0);
+    clrtoeol();
+    mvaddnstr(LINES - 2, 0, line, COLS - 1);
+    path_cands_visible = 1;
+    refresh();
+    return idx;
+}
+
+/* The prompt and what has been typed, redrawn as one row: a completed name may
+ * hold UTF-8, whose byte length is not its width. */
+static void draw_prompt_line(const char *prompt, const char *buf) {
+    move(LINES - 1, 0);
+    clrtoeol();
+    mvprintw(LINES - 1, 0, "%s%s", prompt, buf);
+    refresh();
+}
+
+/* complete enables Tab path completion, for prompts that take a filename. */
+static int prompt_input(const char *prompt, char *buf, size_t buf_size,
+                        int digits_only, int complete) {
+    int idx = 0;
+    buf[0] = '\0';
+
+    noecho();
+    draw_prompt_line(prompt, "");
 
     while (idx < (int)buf_size - 1) {
         int ch = getch();
@@ -369,25 +522,38 @@ static int prompt_input(const char *prompt, char *buf, size_t buf_size, int digi
             if (next1 != ERR) ungetch(next1);
             nodelay(stdscr, FALSE);
 
+            if (path_cands_visible) {
+                /* The first ESC puts the candidates away; the prompt stays. */
+                hide_path_cands();
+                draw_prompt_line(prompt, buf);
+                continue;
+            }
             status_msg[0] = '\0';
             return 0; /* ESC pressed */
         } else if (ch == 10 || ch == 13) {
+            hide_path_cands();
             break;
+        } else if (ch == '\t' && complete) {
+            int completed = complete_path(buf, buf_size, idx);
+            if (completed != idx) {
+                idx = completed;
+                draw_prompt_line(prompt, buf);
+            }
         } else if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
             if (idx > 0) {
                 idx--;
                 buf[idx] = '\0';
-                mvprintw(LINES - 1, prompt_len + idx, " ");
-                move(LINES - 1, prompt_len + idx);
-                refresh();
             }
+            hide_path_cands();
+            draw_prompt_line(prompt, buf);
         } else if (digits_only ? isdigit((unsigned char)ch) : (ch >= 32 && ch <= 126)) {
             buf[idx++] = (char)ch;
             buf[idx] = '\0';
-            mvprintw(LINES - 1, prompt_len + idx - 1, "%c", ch);
-            refresh();
+            hide_path_cands();
+            draw_prompt_line(prompt, buf);
         }
     }
+    hide_path_cands();
     return (strlen(buf) > 0);
 }
 
@@ -730,11 +896,13 @@ void load_file(const char *filename) {
 
 void interactive_open(void) {
     char filename[256];
-    if (prompt_input("Enter filename to open (ESC to cancel): ", filename, sizeof(filename), 0)) {
-        FILE *fp = fopen(filename, "r");
+    if (prompt_input("Enter filename to open (ESC to cancel): ", filename, sizeof(filename), 0, 1)) {
+        char path[256];
+        expand_home(filename, path, sizeof(path));
+        FILE *fp = fopen(path, "r");
         if (fp) {
             fclose(fp);
-            load_file(filename);
+            load_file(path);
         } else {
             mvprintw(LINES - 1, 0, "File not found! Press any key...");
             clrtoeol(); refresh(); getch();
@@ -831,7 +999,7 @@ void save_as_file(void) {
     }
 
     char new_filename[256];
-    if (!prompt_input("Save As: ", new_filename, sizeof(new_filename), 0)) {
+    if (!prompt_input("Save As: ", new_filename, sizeof(new_filename), 0, 1)) {
         snprintf(status_msg, sizeof(status_msg), "Save As cancelled.");
         return;
     }
@@ -843,8 +1011,7 @@ void save_as_file(void) {
         unlink(old_swp);
     }
 
-    strncpy(current_filename, new_filename, sizeof(current_filename) - 1);
-    current_filename[sizeof(current_filename) - 1] = '\0';
+    expand_home(new_filename, current_filename, sizeof(current_filename));
 
     syntax_set_file(current_filename);
     syntax_scan(lines, line_count);
@@ -1174,7 +1341,7 @@ static void collect_find_hits(const char *query) {
 
 void find_text(void) {
     char search_str[128];
-    if (!prompt_input("Find: ", search_str, sizeof(search_str), 0)) return;
+    if (!prompt_input("Find: ", search_str, sizeof(search_str), 0, 0)) return;
 
     collect_find_hits(search_str);
     if (find_hit_count == 0) {
@@ -1228,8 +1395,8 @@ void replace_text(void) {
         return;
     }
     char search_str[128], replace_str[128];
-    if (!prompt_input("Find: ", search_str, sizeof(search_str), 0)) return;
-    if (!prompt_input("Replace with: ", replace_str, sizeof(replace_str), 0)) return;
+    if (!prompt_input("Find: ", search_str, sizeof(search_str), 0, 0)) return;
+    if (!prompt_input("Replace with: ", replace_str, sizeof(replace_str), 0, 0)) return;
 
     int replacements = 0;
     int search_len = strlen(search_str);
@@ -1351,7 +1518,7 @@ void replace_text(void) {
 /* ---------- Line Jump and Processing ---------- */
 void goto_line(void) {
     char line_input[32];
-    if (!prompt_input("Go to line: ", line_input, sizeof(line_input), 1)) return;
+    if (!prompt_input("Go to line: ", line_input, sizeof(line_input), 1, 0)) return;
 
     int target = atoi(line_input);
     if (target < 1 || target > line_count) {
@@ -1372,7 +1539,7 @@ static void process_line_ranges_interactive(int is_cut_mode) {
         ? "Cut lines (e.g., 3, 5, 10-25 or !20-25): "
         : "Delete lines (e.g., 3, 5, 10-25 or !20-25): ";
 
-    if (!prompt_input(prompt, input, sizeof(input), 0)) return;
+    if (!prompt_input(prompt, input, sizeof(input), 0, 0)) return;
 
     char saved_input_copy[256];
     strncpy(saved_input_copy, input, sizeof(saved_input_copy) - 1);
@@ -1537,7 +1704,7 @@ static int paste_inline(void) {
 
 void copy_lines_interactive(void) {
     char input[256];
-    if (!prompt_input("Copy lines (e.g., 3, 5, 10-25 or !20-25): ", input, sizeof(input), 0)) return;
+    if (!prompt_input("Copy lines (e.g., 3, 5, 10-25 or !20-25): ", input, sizeof(input), 0, 0)) return;
 
     char saved_input_copy[256];
     strncpy(saved_input_copy, input, sizeof(saved_input_copy) - 1);
