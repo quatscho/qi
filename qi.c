@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.68 (2026)
+ * Version: 1.1.69 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -36,7 +36,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.68"
+#define VERSION "1.1.69"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -519,7 +519,18 @@ static void op_from_buffer(UndoOp *op, int saved_ln, int saved_cx) {
             op->bulk_lines[i] = xstrdup(lines[i]);
 }
 
+/* What a snapshot of the whole buffer would cost, without building it. */
+static size_t snapshot_bytes(void) {
+    size_t n = sizeof(UndoOp) + (size_t)line_count * sizeof(char *);
+    for (int i = 0; i < line_count; i++) n += strlen(lines[i]) + 1;
+    return n;
+}
+
 static void push_redo_snapshot(int saved_ln, int saved_cx) {
+    /* A snapshot larger than the whole budget can never be kept: it would be
+     * dropped as soon as trim_history() saw it, so copying the buffer is
+     * wasted work and, on a large file, a wasted copy of it in memory. */
+    if (snapshot_bytes() > UNDO_BUDGET_BYTES) return;
     if (redo_top >= UNDO_CAP - 1) redo_drop_oldest();
     redo_top++;
     op_from_buffer(&redo_buf[redo_top], saved_ln, saved_cx);
@@ -610,12 +621,14 @@ void redo_op(void) {
     if (redo_top < 0) { snprintf(status_msg, sizeof(status_msg), "Nothing to redo!"); return; }
     UndoOp *op = &redo_buf[redo_top];
 
-    /* Record the state redo is about to replace, so undo can come back to it.
-     * push_undo_raw() keeps the rest of the redo history intact.  It runs after
+    /* Record the state redo is about to replace, so undo can come back to it,
+     * unless it could never fit the budget (see push_redo_snapshot()).
+     * push_undo_raw() keeps the rest of the redo history intact and runs after
      * the redo is applied: trim_history() can evict from the redo ring, which
      * would move the entry `op` points at. */
-    UndoOp back;
-    op_from_buffer(&back, current_line, cursor_x);
+    UndoOp back = {0};
+    if (snapshot_bytes() <= UNDO_BUDGET_BYTES)
+        op_from_buffer(&back, current_line, cursor_x);
 
     int bs = op->bulk_start, bc = op->bulk_count;
     while (line_count > bs) remove_line_at(line_count - 1);

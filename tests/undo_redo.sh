@@ -41,12 +41,12 @@ launch() { # $1 = seconds to let the editor draw
 # Start on a fresh buffer holding one line, $1.
 start() { stop; printf '%s\n' "$1" > "$TMP/buf.txt"; launch 1.2; }
 
-# Start on a large file of $1 lines.  A snapshot costs the whole buffer, so a
-# handful of undo steps on this is enough to reach the byte budget.
+# Start on a large file of $1 lines, settling for $2 seconds (default 2).  A
+# snapshot costs the whole buffer, so a handful of undo steps reaches the budget.
 start_big() {
     stop
     awk -v n="$1" 'BEGIN { print "MARKER"; for (i = 1; i < n; i++) printf "%0999d\n", i }' > "$TMP/buf.txt"
-    launch 2
+    launch "${2:-2}"
 }
 
 # Keys are spaced well past the paste-batch window, so each one is its own undo
@@ -61,6 +61,7 @@ CTRL_E=05 CTRL_U=15 CTRL_Y=19
 text_line() { $Q capture-pane -p -t t | sed -n '3p' | sed 's/^[^a-zA-Z]*//; s/  .*$//'; }
 status_line() { $Q capture-pane -p -t t | grep -om1 'Nothing to redo!'; }
 leading_a() { text_line | grep -o '^a*' | tr -d '\n' | wc -c | tr -d ' '; }
+pane_rss() { ps -o rss= -p "$($Q list-panes -F '#{pane_pid}')" | tr -d ' '; }
 
 check() { # name, expected, actual
     if [ "$2" = "$3" ]; then
@@ -106,6 +107,25 @@ if [ "$n" -ge 1 ] && [ "$n" -le 4 ]; then
     printf 'ok   large buffer: redo stops at the byte budget (%s of 5 restored)\n' "$n"
 else
     printf 'FAIL large buffer: redo stops at the byte budget (%s of 5 restored)\n' "$n"
+    fails=$((fails + 1))
+fi
+
+# ---- 4. a buffer larger than the whole budget ---------------------------
+# No snapshot can be kept, so none is built: undo still applies (deltas are
+# cheap) and redo says so, rather than paying for a copy it would throw away.
+start_big 36000 3                      # ~36 MB, past the 32 MB budget
+before=$(pane_rss)
+text aa                                # aaMARKER
+key $CTRL_U
+check "over budget: the undo still applies" "aMARKER" "$(text_line)"
+key $CTRL_Y
+check "over budget: redo is unavailable" "Nothing to redo!" "$(status_line)"
+check "over budget: redo leaves the line alone" "aMARKER" "$(text_line)"
+grew=$(( $(pane_rss) - before ))
+if [ "$grew" -lt 20000 ]; then
+    printf 'ok   over budget: no snapshot is built (RSS +%s KB)\n' "$grew"
+else
+    printf 'FAIL over budget: no snapshot is built (RSS +%s KB, wanted well under 20000)\n' "$grew"
     fails=$((fails + 1))
 fi
 
