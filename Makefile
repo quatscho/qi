@@ -4,6 +4,7 @@ CFLAGS = -Wall -Wextra -O2
 LIBS = -lncurses
 TARGET = qi
 SRCS = qi.c tracker.c syntax.c color.c
+HDRS = $(wildcard *.h)
 INSTALL_DIR = /usr/local/bin
 
 # Detect Operating System
@@ -28,7 +29,8 @@ endif
 # Default target to compile the executable
 all: $(TARGET)
 
-$(TARGET): $(SRCS)
+# Headers are prerequisites too, so editing one rebuilds.
+$(TARGET): $(SRCS) $(HDRS)
 	$(CC) $(CFLAGS) $(LDFLAGS) $(SRCS) -o $(TARGET) $(LIBS)
 
 # Install target  defaults to /usr/local/bin.

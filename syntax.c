@@ -104,58 +104,76 @@ static const char *kw_css[] = {
 };
 
 /* ---------- language detection ---------- */
+typedef struct {
+    const char *name;   /* whole basename, or extension without the dot */
+    Language    lang;
+} LangRule;
+
+/* Whole basenames win over extensions. */
+static const LangRule base_rules[] = {
+    { "Makefile",      LANG_MAKEFILE },
+    { "makefile",      LANG_MAKEFILE },
+    { ".zshrc",        LANG_SHELL },
+    { "zshrc",         LANG_SHELL },
+    { ".zshenv",       LANG_SHELL },
+    { "zshenv",        LANG_SHELL },
+    { ".zprofile",     LANG_SHELL },
+    { "zprofile",      LANG_SHELL },
+    { ".bashrc",       LANG_SHELL },
+    { "bashrc",        LANG_SHELL },
+    { ".bash_profile", LANG_SHELL },
+    { "bash_profile",  LANG_SHELL },
+    { ".profile",      LANG_SHELL },
+    { "profile",       LANG_SHELL },
+};
+
+static const LangRule ext_rules[] = {
+    { "c", LANG_C }, { "h", LANG_C }, { "cc", LANG_C },
+    { "cpp", LANG_C }, { "cxx", LANG_C }, { "hpp", LANG_C },
+    { "py", LANG_PYTHON }, { "pyw", LANG_PYTHON },
+    { "sh", LANG_SHELL }, { "bash", LANG_SHELL }, { "zsh", LANG_SHELL },
+    { "ksh", LANG_SHELL }, { "zshrc", LANG_SHELL }, { "bashrc", LANG_SHELL },
+    { "md", LANG_MARKDOWN }, { "markdown", LANG_MARKDOWN },
+    { "lua", LANG_LUA },
+    { "js", LANG_JAVASCRIPT }, { "mjs", LANG_JAVASCRIPT }, { "ts", LANG_JAVASCRIPT },
+    { "tsx", LANG_JAVASCRIPT }, { "jsx", LANG_JAVASCRIPT },
+    { "rs", LANG_RUST },
+    { "php", LANG_PHP }, { "php3", LANG_PHP }, { "php4", LANG_PHP },
+    { "php5", LANG_PHP }, { "phtml", LANG_PHP },
+    { "css", LANG_CSS },
+};
+
+/* Set current_lang from the first rule whose name matches key exactly.
+ * Returns 1 when a rule matched. */
+static int set_lang_from_rules(const LangRule *rules, size_t count, const char *key) {
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(key, rules[i].name) == 0) {
+            current_lang = rules[i].lang;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void syntax_set_file(const char *filename) {
     current_lang = LANG_NONE;
     if (!filename) return;
 
-    /* Check for Makefile by name first */
     const char *base = strrchr(filename, '/');
     base = base ? base + 1 : filename;
-    if (strcmp(base, "Makefile") == 0 || strcmp(base, "makefile") == 0 ||
-        strncmp(base, "Makefile.", 9) == 0) {
-        current_lang = LANG_MAKEFILE; return;
+
+    /* Makefile.<suffix> (Makefile.am, Makefile.in) is a prefix rule. */
+    if (strncmp(base, "Makefile.", sizeof("Makefile.") - 1) == 0) {
+        current_lang = LANG_MAKEFILE;
+        return;
     }
 
-    /* Check for shell dotfiles / rc files */
-    if (strcmp(base, ".zshrc") == 0 || strcmp(base, "zshrc") == 0 ||
-        strcmp(base, ".zshenv") == 0 || strcmp(base, "zshenv") == 0 ||
-        strcmp(base, ".zprofile") == 0 || strcmp(base, "zprofile") == 0 ||
-        strcmp(base, ".bashrc") == 0 || strcmp(base, "bashrc") == 0 ||
-        strcmp(base, ".bash_profile") == 0 || strcmp(base, "bash_profile") == 0 ||
-        strcmp(base, ".profile") == 0 || strcmp(base, "profile") == 0) {
-        current_lang = LANG_SHELL; return;
-    }
+    if (set_lang_from_rules(base_rules, sizeof(base_rules) / sizeof(base_rules[0]), base))
+        return;
 
     const char *ext = strrchr(base, '.');
     if (!ext) return;
-    ext++; /* skip the dot */
-
-    if (strcmp(ext,"c")==0 || strcmp(ext,"h")==0 ||
-        strcmp(ext,"cc")==0|| strcmp(ext,"cpp")==0||
-        strcmp(ext,"cxx")==0|| strcmp(ext,"hpp")==0)
-        current_lang = LANG_C;
-    else if (strcmp(ext,"py")==0 || strcmp(ext,"pyw")==0)
-        current_lang = LANG_PYTHON;
-    else if (strcmp(ext,"sh")==0 || strcmp(ext,"bash")==0 ||
-             strcmp(ext,"zsh")==0 || strcmp(ext,"ksh")==0 ||
-             strcmp(ext,"zshrc")==0 || strcmp(ext,"bashrc")==0)
-        current_lang = LANG_SHELL;
-    else if (strcmp(ext,"md")==0 || strcmp(ext,"markdown")==0)
-        current_lang = LANG_MARKDOWN;
-    else if (strcmp(ext,"lua")==0)
-        current_lang = LANG_LUA;
-    else if (strcmp(ext,"js")==0 || strcmp(ext,"mjs")==0 ||
-             strcmp(ext,"ts")==0 || strcmp(ext,"tsx")==0 ||
-             strcmp(ext,"jsx")==0)
-        current_lang = LANG_JAVASCRIPT;
-    else if (strcmp(ext,"rs")==0)
-        current_lang = LANG_RUST;
-    else if (strcmp(ext,"php")==0 || strcmp(ext,"php3")==0 ||
-             strcmp(ext,"php4")==0 || strcmp(ext,"php5")==0 ||
-             strcmp(ext,"phtml")==0)
-        current_lang = LANG_PHP;
-    else if (strcmp(ext,"css")==0)
-        current_lang = LANG_CSS;
+    set_lang_from_rules(ext_rules, sizeof(ext_rules) / sizeof(ext_rules[0]), ext + 1);
 }
 
 /* ---------- block-comment pre-scan (C, Markdown code blocks, PHP, CSS) ---------- */
