@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.60 (2026)
+ * Version: 1.1.61 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -35,7 +35,14 @@
 #define CTRL_KEY(k) ((k) & 0x1f)
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.60"
+#define VERSION "1.1.61"
+
+/* Modified arrows that some terminals report as codes ncurses exposes
+ * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
+#define KEY_WORD_LEFT_1  543
+#define KEY_WORD_LEFT_2  545
+#define KEY_WORD_RIGHT_1 544
+#define KEY_WORD_RIGHT_2 560
 
 /* Define keycodes for ALT/OPT key combos */
 #ifndef KEY_ALT_S
@@ -2757,14 +2764,14 @@ int main(int argc, char *argv[]) {
         }
         else if (ch == KEY_LEFT) { if (cursor_x > 0) cursor_x--; }
         else if (ch == KEY_RIGHT) { if (cursor_x < (int)strlen(lines[current_line])) cursor_x++; }
-        else if (ch == 393 || ch == 545 || ch == 260 || ch == 543) {
+        else if (ch == KEY_SLEFT || ch == KEY_WORD_LEFT_1 || ch == KEY_WORD_LEFT_2) {
             if (cursor_x > 0) {
                 while (cursor_x > 0 && isspace((unsigned char)lines[current_line][cursor_x-1])) cursor_x--;
                 while (cursor_x > 0 && !isspace((unsigned char)lines[current_line][cursor_x-1])) cursor_x--;
             }
             draw_screen(); continue;
         }
-        else if (ch == 402 || ch == 560 || ch == 261 || ch == 544) {
+        else if (ch == KEY_SRIGHT || ch == KEY_WORD_RIGHT_1 || ch == KEY_WORD_RIGHT_2) {
             int len = strlen(lines[current_line]);
             if (cursor_x < len) {
                 while (cursor_x < len && !isspace((unsigned char)lines[current_line][cursor_x])) cursor_x++;
@@ -2820,7 +2827,7 @@ int main(int argc, char *argv[]) {
                 }
             }
         }
-        else if (ch == 353) {
+        else if (ch == KEY_BTAB) {
             if (read_only_mode) {
                 snprintf(status_msg, sizeof(status_msg), "File is Read-Only! Cannot modify.");
             } else {
@@ -2851,7 +2858,7 @@ int main(int argc, char *argv[]) {
         else if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
             handle_backspace();
         }
-        else if (ch == KEY_DC || ch == 330) {
+        else if (ch == KEY_DC) {
             handle_delete_key();
         }
         else if (ch >= 32 && ch <= 126) {
