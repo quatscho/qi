@@ -33,6 +33,7 @@ UTF8="LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8"
 # write would land on the fixture written next.
 stop() { $Q kill-server 2>/dev/null; sleep 0.3; }
 
+# (fixtures below use 19 lines, so the gutter stays 2 digits wide)
 launch() { # $1 = seconds to let the editor draw, $2 = extra environment
     $Q new-session -d -s t -x 120 -y 29 \
         "cd $TMP && ${2:-} TERM=xterm-256color $QI buf.txt"
@@ -130,7 +131,38 @@ char 15                                    # Ctrl+U
 char 13
 check "undo restores the deleted character" "漢字かな" "$(saved_line)"
 
-# ---- 8. ASCII editing is unchanged: one byte per key -----------------
+# A click is an SGR mouse report: button 0 pressed at column;row, then
+# released. Both are 1-based, and the text area starts at row 3 of the screen.
+click() { # $1 = 1-based screen row, $2 = 1-based column
+    $Q send-keys -t t -l "$(printf '\033[<0;%d;%dM' "$2" "$1")"; sleep 0.25
+    $Q send-keys -t t -l "$(printf '\033[<0;%d;%dm' "$2" "$1")"; sleep 0.5
+}
+cursor_row() { $Q display -p -t t '#{cursor_y}'; }
+screen_has() { $Q capture-pane -p -t t | grep -c "$1" | tr -d ' '; }
+
+# Row 4 of the screen (0-based 3) is the row drawn for the second line when the
+# first line exactly fills the text width. Clicking there must select line 2:
+# the row count used to claim a continuation row that is never drawn.
+exact_width='BEGIN { s = ""; for (i = 0; i < 114; i++) s = s "a"; print s; print "second line"; for (i = 3; i <= 19; i++) print "filler " i }'
+start "awk '$exact_width'"
+click 4 6
+says "click on a line that exactly fills the width selects it" "Ln: 2 Col: 1 |"
+check "the cursor is drawn on the clicked row" 3 "$(cursor_row)"
+
+# The same click on a wrapped line lands on its second row, still line 1.
+start "awk '$rows250'"
+click 4 6
+says "click on a continuation row stays on its line" "Ln: 1 Col: 1 |"
+check "the cursor follows the clicked row" 3 "$(cursor_row)"
+
+# ---- 9. The help window lists Tab path completion -------------------
+start "printf 'x\n'"
+char 1f                                    # Ctrl+? opens the help window
+sleep 0.8
+check "help window lists Tab completion" 1 "$(screen_has 'Complete paths in prompts')"
+check "help window still shows the FILE section" 1 "$(screen_has 'Open file')"
+
+# ---- 10. ASCII editing is unchanged: one byte per key -----------------
 start "printf 'abcdef\nsecond\n'"
 $Q send-keys -t t -N 3 Right; sleep 0.4
 $Q send-keys -t t BSpace; sleep 0.3
