@@ -30,12 +30,14 @@
 | `tracker.c` / `tracker.h` | Per-line dirty-tracking (marks modified lines yellow) |
 | `color.c` / `color.h` | ncurses color-pair initialisation and named constants |
 | `Makefile` | Build system; auto-detects Homebrew on macOS |
+| `tests/undo_redo.sh` | Regression checks for undo/redo; run with `make check` |
 | `CHANGELOG.md` | Version history |
 | `tag_releases.sh` | Helper: creates annotated git tags from version-shaped commit messages |
 | `LICENSE` | GPL v3 |
 | `README.md` | User-facing build and usage instructions |
 
 **Build command**: `make`
+**Check**: `make check` (runs `tests/undo_redo.sh`; needs `tmux`)
 **Install**: `make install` (to `/usr/local/bin`) or `make install LOCAL=1` (to `~/bin`)
 **Sources**: `qi.c tracker.c syntax.c color.c`
 
@@ -184,7 +186,7 @@ The help window is a scrollable ncurses popup. The top border uses `ACS_RTEE` (`
 ## Notable Implementation Details
 
 - **UTF-8**: `utf8_display_width(str)` and `utf8_display_width_n(str, n)` use `wcwidth()` for correct column counting. `setlocale(LC_ALL, "")` is called at startup. `_XOPEN_SOURCE 700` is defined at the top of `qi.c` to expose `wcwidth()`.
-- **Undo system**: Delta-based ring buffer (`MAX_UNDO = 500`). Operations: `OP_CHAR_INS`, `OP_CHAR_DEL`, `OP_LINE_SPLIT`, `OP_LINE_JOIN`, `OP_BULK`. Paste batching groups rapid insertions into a single undo record.
+- **Undo system**: Ring buffer (`MAX_UNDO = 500`). Operations: `OP_CHAR_INS`, `OP_CHAR_DEL`, `OP_LINE_SPLIT`, `OP_LINE_JOIN`, `OP_BULK`. Character edits are stored as deltas; paste batching groups rapid insertions into one `OP_BULK` record. Every undo and every redo also stores a **whole-buffer snapshot** (`op_from_buffer()`), so the undo and redo rings together can hold up to 500 copies of the buffer — memory is proportional to buffer size times history depth, not to the size of the edit.
 - **External file change detection**: `stat()` is called each main loop iteration; if `st_mtime` differs from `file_mtime`, the user is prompted to reload.
 - **SIGTERM / SIGHUP**: Handler sets `got_fatal_signal`; main loop saves if modified and exits cleanly.
 - **Bracketed paste**: Enabled via `\033[?2004h`; `is_pasting` flag suppresses per-character undo records during paste.
