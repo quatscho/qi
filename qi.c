@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.78 (2026)
+ * Version: 1.1.79 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -37,7 +37,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.78"
+#define VERSION "1.1.79"
 /* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
 #define LONG_LINE_NOTE " (long lines: first 511 bytes)"
 
@@ -301,6 +301,22 @@ static int utf8_display_width_n(const char *s, int n) {
     return w;
 }
 
+/* Bytes in the UTF-8 sequence whose lead byte this is; 1 for anything else. */
+static int utf8_seq_len(unsigned char lead) {
+    if ((lead & 0xF8) == 0xF0) return 4;
+    if ((lead & 0xF0) == 0xE0) return 3;
+    if ((lead & 0xE0) == 0xC0) return 2;
+    return 1;
+}
+
+/* Byte index where the character before `pos` starts. */
+static int utf8_prev_start(const char *s, int pos) {
+    if (pos <= 0) return 0;
+    pos--;
+    while (pos > 0 && ((unsigned char)s[pos] & 0xC0) == 0x80) pos--;
+    return pos;
+}
+
 /* ---------- Wrapped-line Geometry ---------- */
 /* A line wider than the text area continues on the rows below it, so motion
  * has to count display rows, not file lines. */
@@ -330,12 +346,8 @@ static int byte_at_display(int idx, int row, int dcol) {
     if (w < 1) w = 1;
     target = row * w + dcol;
     while (j < len && dw < target) {
-        unsigned char ub = (unsigned char)s[j];
-        int clen = 1, cw;
+        int clen = utf8_seq_len((unsigned char)s[j]), cw;
         char seq[8];
-        if      ((ub & 0xF8) == 0xF0) clen = 4;
-        else if ((ub & 0xF0) == 0xE0) clen = 3;
-        else if ((ub & 0xE0) == 0xC0) clen = 2;
         if (j + clen > len) clen = len - j;
         memcpy(seq, s + j, clen);
         seq[clen] = '\0';
@@ -2832,11 +2844,15 @@ static void handle_input_key(int ch, int paste_batch_active) {
         scroll_into_view();
     }
     else if (ch == KEY_LEFT) {
-        if (cursor_x > 0) cursor_x--;
+        cursor_x = utf8_prev_start(lines[current_line], cursor_x);
         scroll_into_view();
     }
     else if (ch == KEY_RIGHT) {
-        if (cursor_x < (int)strlen(lines[current_line])) cursor_x++;
+        int len = (int)strlen(lines[current_line]);
+        if (cursor_x < len) {
+            cursor_x += utf8_seq_len((unsigned char)lines[current_line][cursor_x]);
+            if (cursor_x > len) cursor_x = len;
+        }
         scroll_into_view();
     }
     else if (ch == KEY_SLEFT || ch == KEY_WORD_LEFT_1 || ch == KEY_WORD_LEFT_2) {
