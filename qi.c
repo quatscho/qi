@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.77 (2026)
+ * Version: 1.1.78 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -37,7 +37,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.77"
+#define VERSION "1.1.78"
 /* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
 #define LONG_LINE_NOTE " (long lines: first 511 bytes)"
 
@@ -299,6 +299,134 @@ static int utf8_display_width_n(const char *s, int n) {
     int w = utf8_display_width(tmp);
     free(tmp);
     return w;
+}
+
+/* ---------- Wrapped-line Geometry ---------- */
+/* A line wider than the text area continues on the rows below it, so motion
+ * has to count display rows, not file lines. */
+static int line_display_rows(int idx) {
+    int w = text_cols();
+    int dw = utf8_display_width(lines[idx]);
+    if (w < 1) return 1;
+    return (dw == 0) ? 1 : (dw + w - 1) / w;
+}
+
+/* Display row and column of byte `col` within line `idx`. */
+static void display_pos(int idx, int col, int *row, int *dcol) {
+    int w = text_cols();
+    int dw = utf8_display_width_n(lines[idx], col);
+    if (w < 1) w = 1;
+    if (row)  *row  = dw / w;
+    if (dcol) *dcol = dw % w;
+}
+
+/* Byte index of the character nearest display (row, dcol) in line `idx`, or
+ * the end of the line when that position lies past the text. */
+static int byte_at_display(int idx, int row, int dcol) {
+    const char *s = lines[idx];
+    int len = (int)strlen(s);
+    int w = text_cols();
+    int target, j = 0, dw = 0;
+    if (w < 1) w = 1;
+    target = row * w + dcol;
+    while (j < len && dw < target) {
+        unsigned char ub = (unsigned char)s[j];
+        int clen = 1, cw;
+        char seq[8];
+        if      ((ub & 0xF8) == 0xF0) clen = 4;
+        else if ((ub & 0xF0) == 0xE0) clen = 3;
+        else if ((ub & 0xE0) == 0xC0) clen = 2;
+        if (j + clen > len) clen = len - j;
+        memcpy(seq, s + j, clen);
+        seq[clen] = '\0';
+        cw = utf8_display_width(seq);
+        if (cw < 1) cw = 1;
+        if (dw + cw > target) break;
+        dw += cw;
+        j += clen;
+    }
+    return j;
+}
+
+/* Move the cursor `n` display rows (negative = up), holding the screen column
+ * so the rows of a wrapped line can be walked. Stops at the file's ends. */
+static void move_display_rows(int n) {
+    int step = (n < 0) ? -1 : 1;
+    for (int k = 0; k < (n < 0 ? -n : n); k++) {
+        int row, dcol, target, trow, tdcol;
+        display_pos(current_line, cursor_x, &row, &dcol);
+        /* Ask for the neighbouring row's byte and believe it only if it really
+         * landed there: a wide glyph straddling the last column belongs to the
+         * row above, and the renderer gives that row no content of its own. */
+        target = byte_at_display(current_line, row + step, dcol);
+        display_pos(current_line, target, &trow, &tdcol);
+        if (trow == row + step) {
+            cursor_x = target;
+        } else if (step > 0 && current_line < line_count - 1) {
+            current_line++;
+            cursor_x = byte_at_display(current_line, 0, dcol);
+        } else if (step < 0 && current_line > 0) {
+            current_line--;
+            cursor_x = byte_at_display(current_line, line_display_rows(current_line) - 1, dcol);
+        } else {
+            break;
+        }
+    }
+}
+
+/* Screen row of the cursor, counted from the first row of the text area. */
+static int cursor_screen_row(void) {
+    int row = 0, row_in_line;
+    for (int i = scroll_y; i < current_line && i < line_count; i++)
+        row += line_display_rows(i);
+    display_pos(current_line, cursor_x, &row_in_line, NULL);
+    return row + row_in_line;
+}
+
+/* Keep the cursor on a row the text area actually shows. A line taller than the
+ * area cannot scroll any further within itself, so its last visible row is as
+ * far as the cursor can go. */
+static void clamp_cursor_to_view(void) {
+    int row_in_line, dcol, start, last;
+    display_pos(current_line, cursor_x, &row_in_line, &dcol);
+    start = cursor_screen_row() - row_in_line;
+    last = visible_rows() - 1 - start;
+    if (last < 0) last = 0;
+    if (row_in_line > last)
+        cursor_x = byte_at_display(current_line, last, dcol);
+}
+
+/* Scroll just enough to keep a few wrapped rows between the cursor and the
+ * edges of the text area. */
+static void scroll_into_view(void) {
+    int margin = (visible_rows() > 6) ? 3 : 0;
+    int row;
+    if (current_line < scroll_y) scroll_y = current_line;
+    row = cursor_screen_row();
+    while (row < margin && scroll_y > 0) {
+        scroll_y--;
+        row = cursor_screen_row();
+    }
+    while (row >= visible_rows() - margin && scroll_y < line_count - 1) {
+        scroll_y++;
+        row = cursor_screen_row();
+    }
+    clamp_scroll();
+    clamp_cursor_to_view();
+}
+
+/* Page by display rows, holding the cursor's screen row so a page moves the
+ * view rather than dragging the cursor to an edge. */
+static void page_display_rows(int rows) {
+    int before = cursor_screen_row();
+    int after;
+    move_display_rows(rows);
+    after = cursor_screen_row();
+    scroll_y += after - before;
+    clamp_scroll();
+    after = cursor_screen_row();
+    if (after < 0 || after >= visible_rows()) scroll_into_view();
+    else clamp_cursor_to_view();
 }
 
 /* ---------- Memory & Line Management ---------- */
@@ -1298,16 +1426,10 @@ void draw_screen(void) {
         }
     }
 
-    int gw2 = gutter_cols();
-    int text_width2 = text_cols();
-    int cursor_physical_row = 2;
-    for (int i = scroll_y; i < current_line; i++) {
-        int l_dw = utf8_display_width(lines[i]);
-        int l_rows = (l_dw == 0) ? 1 : (l_dw / text_width2) + 1;
-        cursor_physical_row += l_rows;
-    }
-    cursor_physical_row += (cursor_x / text_width2);
-    int cursor_physical_col = gw2 + (cursor_x % text_width2);
+    int cursor_dcol;
+    int cursor_physical_row = 2 + cursor_screen_row();
+    display_pos(current_line, cursor_x, NULL, &cursor_dcol);
+    int cursor_physical_col = gutter_cols() + cursor_dcol;
 
     if (cursor_physical_row < LINES - 2) move(cursor_physical_row, cursor_physical_col);
     else move(LINES - 3, COLS - 1);
@@ -2423,18 +2545,16 @@ static void handle_mouse_event(void) {
             int click_col = (int)me.x;
             if (click_row >= 2 && click_row < LINES - 2) {
                 int gw_m = gutter_cols();
-                int text_width = text_cols();
                 int phys = 2;
                 int found = 0;
+                /* Same rows and columns the cursor moves by, so a click on a
+                 * wrapped row lands where Down/Right would put the cursor. */
                 for (int i = scroll_y; i < line_count && phys < LINES - 2; i++) {
-                    int ll = utf8_display_width(lines[i]);
-                    int vrows = (ll == 0) ? 1 : (ll / text_width) + 1;
+                    int vrows = line_display_rows(i);
                     if (click_row < phys + vrows) {
-                        int row_within = click_row - phys;
                         int col_within = click_col - gw_m;
                         if (col_within < 0) col_within = 0;
-                        int new_cx = row_within * text_width + col_within;
-                        if (new_cx > ll) new_cx = ll;
+                        int new_cx = byte_at_display(i, click_row - phys, col_within);
                         current_line = i;
                         cursor_x = new_cx;
                         found = 1;
@@ -2704,52 +2824,21 @@ static void handle_printable_char(int ch, int paste_batch_active) {
 /* Keys the command dispatch does not claim: movement, editing, text entry. */
 static void handle_input_key(int ch, int paste_batch_active) {
     if (ch == KEY_UP) {
-        if (current_line > 0) {
-            current_line--;
-            {
-                int available_width = text_cols();
-                int visual_rows_above = 0;
-                for (int i = scroll_y; i < current_line; i++) {
-                    int l_dw = utf8_display_width(lines[i]);
-                    visual_rows_above += (l_dw == 0) ? 1 : (l_dw / available_width) + 1;
-                }
-                if (visual_rows_above < 3 && scroll_y > 0) {
-                    while (scroll_y > 0 && visual_rows_above < 3) {
-                        scroll_y--;
-                        visual_rows_above = 0;
-                        for (int i = scroll_y; i < current_line; i++) {
-                            int l_dw = utf8_display_width(lines[i]);
-                            visual_rows_above += (l_dw == 0) ? 1 : (l_dw / available_width) + 1;
-                        }
-                    }
-                }
-            }
-            clamp_cursor_x();
-        }
+        move_display_rows(-1);
+        scroll_into_view();
     }
     else if (ch == KEY_DOWN) {
-        if (current_line < line_count - 1) {
-            current_line++;
-            int max_displayable_lines = LINES - 4;
-            {
-                int available_width = text_cols();
-                int visual_row_index = 0;
-                for (int i = scroll_y; i <= current_line; i++) {
-                    int l_dw = utf8_display_width(lines[i]);
-                    int l_rows = (l_dw == 0) ? 1 : (l_dw / available_width) + 1;
-                    if (i < current_line) visual_row_index += l_rows;
-                    else visual_row_index += (utf8_display_width_n(lines[i], cursor_x) / available_width);
-                }
-                if (max_displayable_lines - visual_row_index <= 3) {
-                    scroll_y++;
-                    clamp_scroll();
-                }
-            }
-            clamp_cursor_x();
-        }
+        move_display_rows(1);
+        scroll_into_view();
     }
-    else if (ch == KEY_LEFT) { if (cursor_x > 0) cursor_x--; }
-    else if (ch == KEY_RIGHT) { if (cursor_x < (int)strlen(lines[current_line])) cursor_x++; }
+    else if (ch == KEY_LEFT) {
+        if (cursor_x > 0) cursor_x--;
+        scroll_into_view();
+    }
+    else if (ch == KEY_RIGHT) {
+        if (cursor_x < (int)strlen(lines[current_line])) cursor_x++;
+        scroll_into_view();
+    }
     else if (ch == KEY_SLEFT || ch == KEY_WORD_LEFT_1 || ch == KEY_WORD_LEFT_2) {
         if (cursor_x > 0) {
             while (cursor_x > 0 && isspace((unsigned char)lines[current_line][cursor_x-1])) cursor_x--;
@@ -2766,17 +2855,10 @@ static void handle_input_key(int ch, int paste_batch_active) {
         draw_screen(); return;
     }
     else if (ch == KEY_PPAGE) {
-        int max_displayable_lines = LINES - 4;
-        current_line -= max_displayable_lines; if (current_line < 0) current_line = 0;
-        scroll_y -= max_displayable_lines; if (scroll_y < 0) scroll_y = 0;
-        clamp_cursor_x();
+        page_display_rows(-visible_rows());
     }
     else if (ch == KEY_NPAGE) {
-        int max_displayable_lines = LINES - 4;
-        current_line += max_displayable_lines; if (current_line >= line_count) current_line = line_count - 1;
-        scroll_y += max_displayable_lines;
-        clamp_scroll();
-        clamp_cursor_x();
+        page_display_rows(visible_rows());
     }
     else if (ch == KEY_HOME) {
         cursor_x = 0;
