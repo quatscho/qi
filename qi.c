@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.64 (2026)
+ * Version: 1.1.65 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -35,7 +35,7 @@
 #define CTRL_KEY(k) ((k) & 0x1f)
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.64"
+#define VERSION "1.1.65"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -385,8 +385,8 @@ static void redo_clear(void) {
     redo_top = -1;
 }
 
-static void push_undo(UndoOp *op) {
-    redo_clear();
+/* Add an operation to the undo ring, leaving the redo history alone. */
+static void push_undo_raw(UndoOp *op) {
     if (undo_count == UNDO_CAP) {
         free_op(&undo_buf[undo_head]);
         undo_head = (undo_head + 1) % UNDO_CAP;
@@ -395,6 +395,12 @@ static void push_undo(UndoOp *op) {
     int slot = (undo_head + undo_count) % UNDO_CAP;
     undo_buf[slot] = *op;
     undo_count++;
+}
+
+/* A new edit makes any pending redo history unreachable. */
+static void push_undo(UndoOp *op) {
+    redo_clear();
+    push_undo_raw(op);
 }
 
 static void record_char_ins(int line, int col, char ch) {
@@ -448,6 +454,20 @@ static void record_bulk(int start, int count) {
 void save_undo_state_single(int line_idx) { record_bulk(line_idx, 1); }
 void save_undo_state_batch(int start_line, int count) { record_bulk(start_line, count); }
 
+/* Fill op with a copy of the whole buffer; the caller owns the strings. */
+static void op_from_buffer(UndoOp *op, int saved_ln, int saved_cx) {
+    memset(op, 0, sizeof(UndoOp));
+    op->type       = OP_BULK;
+    op->bulk_start = 0;
+    op->bulk_count = line_count;
+    op->saved_line = saved_ln;
+    op->saved_col  = saved_cx;
+    op->bulk_lines = malloc(line_count * sizeof(char *));
+    if (op->bulk_lines)
+        for (int i = 0; i < line_count; i++)
+            op->bulk_lines[i] = xstrdup(lines[i]);
+}
+
 static void push_redo_snapshot(int saved_ln, int saved_cx) {
     if (redo_top >= UNDO_CAP - 1) {
         free_op(&redo_buf[0]);
@@ -455,17 +475,7 @@ static void push_redo_snapshot(int saved_ln, int saved_cx) {
         redo_top--;
     }
     redo_top++;
-    UndoOp *r = &redo_buf[redo_top];
-    memset(r, 0, sizeof(UndoOp));
-    r->type       = OP_BULK;
-    r->bulk_start = 0;
-    r->bulk_count = line_count;
-    r->saved_line = saved_ln;
-    r->saved_col  = saved_cx;
-    r->bulk_lines = malloc(line_count * sizeof(char *));
-    if (r->bulk_lines)
-        for (int i = 0; i < line_count; i++)
-            r->bulk_lines[i] = xstrdup(lines[i]);
+    op_from_buffer(&redo_buf[redo_top], saved_ln, saved_cx);
 }
 
 void undo(void) {
@@ -550,6 +560,12 @@ void redo_op(void) {
     if (read_only_mode) { snprintf(status_msg, sizeof(status_msg), "Cannot redo in Read-Only mode!"); return; }
     if (redo_top < 0) { snprintf(status_msg, sizeof(status_msg), "Nothing to redo!"); return; }
     UndoOp *op = &redo_buf[redo_top];
+
+    /* Record the state redo is about to replace, so undo can come back to it.
+     * push_undo_raw() keeps the rest of the redo history intact. */
+    UndoOp back;
+    op_from_buffer(&back, current_line, cursor_x);
+    if (back.bulk_lines) push_undo_raw(&back);
 
     int bs = op->bulk_start, bc = op->bulk_count;
     while (line_count > bs) remove_line_at(line_count - 1);
