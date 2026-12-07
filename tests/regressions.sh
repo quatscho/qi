@@ -288,8 +288,12 @@ check "a broken sequence leaves the command prompt alone" "$clear" \
 tall='BEGIN { s=""; for (i=0;i<900;i++) s = s sprintf("R%03d ", i); print s; print "end" }'
 start "awk '$tall'" 1.8
 row_has "the tall line starts at its first row" 3 "R000 R001"
+check "a row the line runs past carries the wrap marker" 1 \
+    "$(row 3 | sed 's/ *$//' | grep -c '>$')"
 $Q send-keys -t t NPage; sleep 1.0
 row_lacks "PgDn scrolls inside the line" 3 "R000"
+check "and the row the view starts at is marked too" 1 \
+    "$(row 3 | sed 's/ *$//' | grep -c '>$')"
 says "the cursor stays on that line" "Ln: 1 Col:"
 check "and on a row the window shows" 1 \
     "$($Q display -p -t t '#{cursor_y}' | awk '{ print ($1 >= 2 && $1 <= 26) }')"

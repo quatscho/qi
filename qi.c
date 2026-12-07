@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.86 (2026)
+ * Version: 1.1.87 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -37,7 +37,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.86"
+#define VERSION "1.1.87"
 /* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
 #define LONG_LINE_NOTE " (long lines: first 511 bytes)"
 
@@ -1387,7 +1387,6 @@ void draw_screen(void) {
         int start_byte = (file_line_index == scroll_y)
                              ? byte_at_display(file_line_index, scroll_row, 0)
                              : 0;
-        int disp_len = utf8_display_width(line);
         int current_phys_row = physical_row;
         int current_phys_col = gutter_width;
 
@@ -1399,19 +1398,22 @@ void draw_screen(void) {
         static const int tok_pair[] = { PAIR_DEFAULT, PAIR_RED, PAIR_MAGENTA,
                                         PAIR_GREEN, PAIR_CYAN };
 
-        if (disp_len > wrap_col - gutter_width) {
-            attron(A_DIM);
-            mvaddch(physical_row, wrap_col - 1, '>');
-            attroff(A_DIM);
-            move(physical_row, gutter_width);
-        }
-
         int span_idx = 0;
         int fh = 0;   /* advances through the search hits on this line */
         while (fh < find_hit_count && find_hits[fh].line < file_line_index) fh++;
         int j = start_byte;
         while (j < len) {
             if (current_phys_col >= wrap_col) {
+                /* The line runs on past this row: mark it in the column just
+                 * outside the text area, which is where the next character
+                 * would go.  A wide character can spill into that column, and
+                 * then the row goes unmarked rather than have the glyph
+                 * broken. */
+                if (current_phys_col == wrap_col) {
+                    attron(A_DIM);
+                    mvaddch(current_phys_row, wrap_col, '>');
+                    attroff(A_DIM);
+                }
                 current_phys_row++; current_phys_col = gutter_width;
                 if (current_phys_row < 2 + max_displayable_lines) {
                     move(current_phys_row, current_phys_col);
