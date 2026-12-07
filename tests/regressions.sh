@@ -388,6 +388,21 @@ sleep 5.5                                  # longer than the message's life
 row_lacks "the message expires without a keystroke" 29 "Mode: OVERWRITE"
 says "and the row reports the cursor again" "Ln: 1"
 
+# ---- 17. A row wrapped by a wide glyph is marked, and the glyph is whole --
+# 113 cells then a double-width glyph: its second column would land in the
+# marker column, so it belongs to the next row, and the first row is still
+# marked. The row used to go unmarked, with the glyph's second half where the
+# marker goes.
+widewrap='BEGIN { s = ""; for (i = 0; i < 113; i++) s = s "a"; print s "漢tail"; for (i = 2; i <= 19; i++) print "line " i }'
+start "awk '$widewrap'" 1.6 "$UTF8"
+check "a row wrapped by a wide glyph is marked" 1 \
+    "$(row 3 | sed 's/ *$//' | grep -c '>$')"
+row_lacks "and the glyph is not left on that row" 3 "漢"
+row_has "the glyph starts the row below" 4 "漢"
+click 4 6                                  # first text cell of the glyph's row
+says "a click on that row selects the glyph" "Ln: 1 Col: 114"
+check "and the cursor is drawn on that row, not the one above" 3 "$(cursor_row)"
+
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
     exit 1

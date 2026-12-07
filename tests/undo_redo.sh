@@ -95,7 +95,8 @@ wait_count() { # $1 = "=" or "!", $2 = count, $3 = limit in seconds
         if [ "$1" = "=" ]; then
             [ "$(file_lines)" = "$2" ] && return 0
         else
-            [ "$(file_lines)" != "$2" ] && return 0
+            n=$(file_lines)   # a blank capture is a redraw, not a new count
+            [ -n "$n" ] && [ "$n" != "$2" ] && return 0
         fi
         sleep 0.05
         i=$((i + 1))

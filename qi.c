@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.93 (2026)
+ * Version: 1.1.94 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -36,7 +36,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.93"
+#define VERSION "1.1.94"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -324,17 +324,6 @@ static int utf8_display_width(const char *s) {
     return cols;
 }
 
-static int utf8_display_width_n(const char *s, int n) {
-    if (!s || n <= 0) return 0;
-    char *tmp = malloc(n + 1);
-    if (!tmp) return n;
-    memcpy(tmp, s, n);
-    tmp[n] = '\0';
-    int w = utf8_display_width(tmp);
-    free(tmp);
-    return w;
-}
-
 /* Bytes in the UTF-8 sequence whose lead byte this is; 1 for anything else. */
 static int utf8_seq_len(unsigned char lead) {
     if ((lead & 0xF8) == 0xF0) return 4;
@@ -353,42 +342,79 @@ static int utf8_prev_start(const char *s, int pos) {
 
 /* ---------- Wrapped-line Geometry ---------- */
 /* A line wider than the text area continues on the rows below it, so motion
- * has to count display rows, not file lines. */
+ * has to count display rows, not file lines. A glyph only stays on a row when
+ * its whole width fits in the rest of it: one that does not starts the next
+ * row, exactly as the renderer draws it. That keeps the column outside the
+ * text area free for the wrap marker, and keeps the geometry and the screen
+ * in agreement about which row a wide glyph is on. */
+
+/* Width in columns and byte length of the glyph at s[j]. */
+static int glyph_at(const char *s, int len, int j, int *clen) {
+    int n = utf8_seq_len((unsigned char)s[j]);
+    char seq[8];
+    int w;
+    if (j + n > len) n = len - j;
+    memcpy(seq, s + j, n);
+    seq[n] = '\0';
+    w = utf8_display_width(seq);
+    *clen = n;
+    return (w < 1) ? 1 : w;   /* a control byte still takes a cell */
+}
+
+/* Cell where a glyph of width `cw` starts, moving to the next row when it does
+ * not fit the rest of this one. */
+static int start_cell(int *row, int cell, int cw, int w) {
+    if (cell + cw > w) { (*row)++; return 0; }
+    return cell;
+}
+
 static int line_display_rows(int idx) {
-    int w = text_cols();
-    int dw = utf8_display_width(lines[idx]);
-    if (w < 1) return 1;
-    return (dw == 0) ? 1 : (dw + w - 1) / w;
+    const char *s = lines[idx];
+    int len = (int)strlen(s), w = text_cols();
+    int j = 0, row = 0, cell = 0;
+    if (w < 1) w = 1;
+    while (j < len) {
+        int clen, cw = glyph_at(s, len, j, &clen);
+        cell = start_cell(&row, cell, cw, w) + cw;
+        j += clen;
+    }
+    return row + 1;
 }
 
 /* Display row and column of byte `col` within line `idx`. */
 static void display_pos(int idx, int col, int *row, int *dcol) {
-    int w = text_cols();
-    int dw = utf8_display_width_n(lines[idx], col);
+    const char *s = lines[idx];
+    int len = (int)strlen(s), w = text_cols();
+    int j = 0, r = 0, cell = 0;
     if (w < 1) w = 1;
-    if (row)  *row  = dw / w;
-    if (dcol) *dcol = dw % w;
+    for (; j < col && j < len; ) {
+        int clen, cw = glyph_at(s, len, j, &clen);
+        cell = start_cell(&r, cell, cw, w) + cw;
+        if (cell == w) { r++; cell = 0; }   /* a full row ends here */
+        j += clen;
+    }
+    /* The glyph at `col` starts where it fits, not where it would begin. */
+    if (j < len) {
+        int clen, cw = glyph_at(s, len, j, &clen);
+        cell = start_cell(&r, cell, cw, w);
+    }
+    if (row)  *row  = r;
+    if (dcol) *dcol = cell;
 }
 
 /* Byte index of the character nearest display (row, dcol) in line `idx`, or
  * the end of the line when that position lies past the text. */
 static int byte_at_display(int idx, int row, int dcol) {
     const char *s = lines[idx];
-    int len = (int)strlen(s);
-    int w = text_cols();
-    int target, j = 0, dw = 0;
+    int len = (int)strlen(s), w = text_cols();
+    int j = 0, r = 0, cell = 0;
     if (w < 1) w = 1;
-    target = row * w + dcol;
-    while (j < len && dw < target) {
-        int clen = utf8_seq_len((unsigned char)s[j]), cw;
-        char seq[8];
-        if (j + clen > len) clen = len - j;
-        memcpy(seq, s + j, clen);
-        seq[clen] = '\0';
-        cw = utf8_display_width(seq);
-        if (cw < 1) cw = 1;
-        if (dw + cw > target) break;
-        dw += cw;
+    while (j < len) {
+        int clen, cw = glyph_at(s, len, j, &clen);
+        cell = start_cell(&r, cell, cw, w);
+        if (r > row) break;
+        if (r == row && cell + cw > dcol) return j;
+        cell += cw;   /* a full row moves the next glyph on, in start_cell() */
         j += clen;
     }
     return j;
@@ -402,8 +428,8 @@ static void move_display_rows(int n) {
         int row, dcol, target, trow, tdcol;
         display_pos(current_line, cursor_x, &row, &dcol);
         /* Ask for the neighbouring row's byte and believe it only if it really
-         * landed there: a wide glyph straddling the last column belongs to the
-         * row above, and the renderer gives that row no content of its own. */
+         * landed there: past a line's last row the answer is the end of the
+         * line, which is not a row move at all. */
         target = byte_at_display(current_line, row + step, dcol);
         display_pos(current_line, target, &trow, &tdcol);
         if (trow == row + step) {
@@ -1432,32 +1458,20 @@ void draw_screen(void) {
         while (fh < find_hit_count && find_hits[fh].line < file_line_index) fh++;
         int j = start_byte;
         while (j < len) {
-            if (current_phys_col >= wrap_col) {
-                /* The line runs on past this row: mark it in the column just
-                 * outside the text area, which is where the next character
-                 * would go.  A wide character can spill into that column, and
-                 * then the row goes unmarked rather than have the glyph
-                 * broken. */
-                if (current_phys_col == wrap_col) {
-                    attron(A_DIM);
-                    mvaddch(current_phys_row, wrap_col, '>');
-                    attroff(A_DIM);
-                }
+            int clen, cw = glyph_at(line, len, j, &clen);
+
+            /* Wrap before a glyph that would not fit the rest of the row, so
+             * the marker column stays empty for the '>' and no glyph is split. */
+            if (current_phys_col + cw > wrap_col) {
+                attron(A_DIM);
+                mvaddch(current_phys_row, wrap_col, '>');
+                attroff(A_DIM);
                 current_phys_row++; current_phys_col = gutter_width;
                 if (current_phys_row < 2 + max_displayable_lines) {
                     move(current_phys_row, current_phys_col);
                     clrtoeol();
                 } else break;
             }
-            unsigned char ub = (unsigned char)line[j];
-            int clen = 1;
-            if      ((ub & 0xF8) == 0xF0) clen = 4;
-            else if ((ub & 0xF0) == 0xE0) clen = 3;
-            else if ((ub & 0xE0) == 0xC0) clen = 2;
-            if (j + clen > len) clen = len - j;
-
-            int cw = utf8_display_width_n(line + j, clen);
-            if (cw < 1) cw = 1;
 
             int is_bracket_cursor = (file_line_index == current_line && j == cursor_x && match_line >= 0);
             int is_bracket_match  = (file_line_index == match_line && j == match_col);
