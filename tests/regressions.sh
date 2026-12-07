@@ -87,18 +87,22 @@ find_in hit 1.6
 says "find reports the 500-match cap" "500+"
 char 1b                                    # leave the match walk
 
-# ---- 2. A match past byte 511 of a long line is not silently missed -----
+# ---- 2. A match past byte 511 of a long line is found -------------------
 start "awk '$tail600'"
 find_in needle 1.0
-says "a match past the line cut explains itself" "only the first 511 bytes were searched"
+says "a match past byte 511 is found" "Match 1 of 1"
+char 1b                                    # leave the match walk
 
-# ---- 3. Replace reports the same cut on its outcome line ---------------
+# ---- 3. Replace edits a long line whole, not just its first 511 bytes ---
 start "awk 'BEGIN { s = \"\"; for (i = 0; i < 600; i++) s = s \"a\"; print \"needle \" s }'"
 char 12                                    # Ctrl+R
 $Q send-keys -t t -l "needle"; sleep 0.3; char 0d; sleep 0.4
 $Q send-keys -t t -l "Z"; sleep 0.3; char 0d; sleep 0.5
 $Q send-keys -t t -l "a"; sleep 1.0        # replace all
-says "replace reports the long-line cut" "(long lines: first 511 bytes)"
+says "replace reports the match" "Replaced 1 occurrence(s)."
+char 13                                    # Ctrl+S
+check "and leaves the rest of the 600-byte line" 602 \
+    "$(awk 'NR==1 { print length($0) }' "$TMP/buf.txt")"
 
 # ---- 4. Down walks the rows of a wrapped line before leaving it --------
 start "awk '$rows250'"

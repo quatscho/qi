@@ -365,3 +365,121 @@
 -e ## v1.1.44
 - Commit `74b7302`: 1.1.44: moved color pair definitions into color.h/.c
 
+## v1.1.45
+- Commit `2c5c8b7`: 1.1.45: added copy lines. Users can now cut, copy, and paste lines.
+
+## v1.1.51
+- Commit `29eecc7`: 1.1.51: enabled scrolling in both direction using mouse
+
+## v1.1.53
+- Commit `9975b61`: 1.1.53: double-clicking selects word or character / triple-clicking selects line. Enabled cut/copy/paste with mouse click selection
+
+## v1.1.54
+- Commit `f039c9b`: 1.1.54: bugfix: multibyte characters were silently dropped
+
+## v1.1.55
+- Commit `ac817b7`: 1.1.55: add command and git popups for executing commands within qi
+- Commit `c03ea98`: 1.1.55: fixed border breaking in git window
+
+## v1.1.56
+- Commit `830c0c3`: 1.1.56: extract shared layout and viewport helpers, remove dead code
+
+## v1.1.57
+- Commit `15c7f9e`: 1.1.57: use named colour pairs for syntax tokens and mode indicators
+
+## v1.1.58
+- Commit `292d61e`: 1.1.58: group undo only for real pastes, using wall-clock timing
+
+## v1.1.59
+- Commit `64cec0b`: 1.1.59: factor out command-popup frame, rule and dim-text helpers
+
+## v1.1.60
+- Commit `876cacb`: 1.1.60: rebuild on header changes, table-drive language detection
+
+## v1.1.61
+- Commit `69e2dc4`: 1.1.61: name the word-hop keycodes
+
+## v1.1.62
+- Commit `694afb6`: 1.1.62: move input-key handling out of main()
+
+## v1.1.63
+- Commit `05ffe0f`: 1.1.63: let Ctrl+A reach the smart line start
+
+## v1.1.64
+- Commit `e9bdbfa`: 1.1.64: drop the redo history when a new edit lands
+
+## v1.1.65
+- Commit `bac2c1a`: 1.1.65: keep undo working after a redo
+
+## v1.1.66
+- Commit `a8d3cac`: 1.1.66: add a make check target for the undo/redo history
+
+## v1.1.67
+- Commit `80b6efd`: 1.1.67: tighten the undo/redo checks
+
+## v1.1.68
+- Commit `dcbaf32`: 1.1.68: bound the undo history by bytes
+
+## v1.1.69
+- Commit `ba090b8`: 1.1.69: do not build redo snapshots that cannot fit
+
+## v1.1.70
+- Commit `8fb0182`: 1.1.70: one size calculation, and record the pre-redo state again
+
+## v1.1.71
+- Commit `7e7a07a`: 1.1.71: check the bulk undo on an over-budget buffer
+
+## v1.1.73
+- Commit `d2fcf77`: 1.1.73: show search matches in the buffer while finding and replacing
+
+## v1.1.75
+- Commit `e947b24`: 1.1.75: Tab-complete paths in the Open and Save As prompts
+
+## v1.1.76
+- Commit `41c1b7f`: 1.1.76: list Tab completion in help, and say when find stopped short
+
+## v1.1.77
+- Commit `4ce7e2d`: 1.1.77: report the search limits in Find and Replace
+
+## v1.1.78
+- Commit `00ed249`: 1.1.78: count display rows, not file lines, when moving the cursor
+
+## v1.1.79
+- Commit `5b7a96c`: 1.1.79: step the cursor over whole characters on Left and Right
+
+## v1.1.80
+- Commit `0c256f1`: 1.1.80: delete whole characters on Backspace and Delete
+
+## v1.1.81
+- Commit `7a7797b`: 1.1.81: accept non-ASCII input in prompts
+
+## v1.1.82
+- Commit `0f0bc50`: 1.1.82: share the prompt UTF-8 reader across both prompts
+
+## v1.1.83
+- Commit `638f29b`: 1.1.83: size the completion buffers so paths cannot be truncated
+
+## v1.1.84
+- Commit `b7152e7`: 1.1.84: trim the completion buffers to the size they need
+
+## v1.1.85
+- Commit `41364d8`: 1.1.85: scroll a line taller than the window within itself
+
+## v1.1.86
+- Commit `e63eb93`: 1.1.86: keep the view still on a bracket jump inside it
+
+## v1.1.87
+- Commit `976d560`: 1.1.87: draw the wrap marker where the text cannot hide it
+
+## v1.1.88
+- Commit `ff5a239`: 1.1.88: say when the undo budget drops history
+
+## v1.1.89
+- Commit `6c7545e`: 1.1.89: drop the blank lines at the top of qi.c
+
+## v1.1.90
+- Commit `5a7be63`: 1.1.90: scroll a jump by rows, not by a line count
+
+## v1.1.91
+- Commit `3b24bca`: 1.1.91: count back a screen in rows for Ctrl+B
+

@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.91 (2026)
+ * Version: 1.1.92 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <ctype.h>
 #include <string.h>
+#include <strings.h>
 #include <ncurses.h>
 #include <termios.h>
 #include <unistd.h>
@@ -33,9 +34,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.91"
-/* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
-#define LONG_LINE_NOTE " (long lines: first 511 bytes)"
+#define VERSION "1.1.92"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -132,17 +131,14 @@ static struct { int line, col; } find_hits[MAX_FIND_HITS];
 static int find_hit_len = 0;
 static int find_hit_count = 0;
 static int find_hit_current = -1;
-/* Set when a scan could not cover the file: the hit list filled, or a line was
- * too long to search whole. */
+/* Set when a scan could not cover the file: the hit list filled. */
 static int find_hits_capped = 0;
-static int find_scan_truncated = 0;
 
 static void clear_find_hits(void) {
     find_hit_len = 0;
     find_hit_count = 0;
     find_hit_current = -1;
     find_hits_capped = 0;
-    find_scan_truncated = 0;
 }
 
 static UndoOp *undo_buf = NULL;
@@ -1587,38 +1583,37 @@ void draw_screen(void) {
 }
 
 /* ---------- Text Search & Replace ---------- */
+/* Case-insensitive match of `n` bytes at `hay`; strncasecmp() stops at a NUL,
+ * so a needle longer than what is left cannot run off the end of the line. */
+static int ci_match(const char *hay, const char *needle, int n) {
+    return strncasecmp(hay, needle, (size_t)n) == 0;
+}
+
+/* First place from `hay` on where `needle` (n > 0 bytes) appears. */
+static const char *ci_find(const char *hay, const char *needle, int n) {
+    for (; *hay; hay++)
+        if (ci_match(hay, needle, n)) return hay;
+    return NULL;
+}
+
 /* Collect the case-insensitive hits for query into find_hits, in line then
  * column order - the order the highlighter walks them. */
 static void collect_find_hits(const char *query) {
     clear_find_hits();
     int qlen = (int)strlen(query);
-    if (qlen == 0 || qlen > 127) return;
+    if (qlen == 0) return;
     find_hit_len = qlen;
-
-    char lower_search[128];
-    for (int j = 0; j < qlen; j++)
-        lower_search[j] = tolower((unsigned char)query[j]);
-    lower_search[qlen] = '\0';
 
     int i = 0;
     for (; i < line_count && find_hit_count < MAX_FIND_HITS; i++) {
-        char lower_line[MAX_LINE_LEN];
-        int ll = (int)strlen(lines[i]);
-        if (ll >= MAX_LINE_LEN) {
-            ll = MAX_LINE_LEN - 1;
-            find_scan_truncated = 1;
-        }
-        for (int j = 0; j < ll; j++)
-            lower_line[j] = tolower((unsigned char)lines[i][j]);
-        lower_line[ll] = '\0';
-        char *ptr = lower_line;
-        while ((ptr = strstr(ptr, lower_search)) != NULL) {
+        const char *ptr = lines[i];
+        while ((ptr = ci_find(ptr, query, qlen)) != NULL) {
             if (find_hit_count == MAX_FIND_HITS) {
                 find_hits_capped = 1;
                 break;
             }
             find_hits[find_hit_count].line = i;
-            find_hits[find_hit_count].col = (int)(ptr - lower_line);
+            find_hits[find_hit_count].col = (int)(ptr - lines[i]);
             find_hit_count++;
             ptr++;
         }
@@ -1634,11 +1629,7 @@ void find_text(void) {
 
     collect_find_hits(search_str);
     if (find_hit_count == 0) {
-        snprintf(status_msg, sizeof(status_msg), "No matches found for '%s'.%s",
-                 search_str,
-                 find_scan_truncated
-                     ? " Long lines: only the first 511 bytes were searched."
-                     : "");
+        snprintf(status_msg, sizeof(status_msg), "No matches found for '%s'.", search_str);
         return;
     }
 
@@ -1659,9 +1650,8 @@ void find_text(void) {
 
         /* What the scan missed comes before the key hints, which may clip. */
         snprintf(status_msg, sizeof(status_msg),
-                 "Match %d of %d%s%s [Next: Right/Down | Prev: Left/Up | Enter: Done]",
-                 idx + 1, find_hit_count, find_hits_capped ? "+" : "",
-                 find_scan_truncated ? LONG_LINE_NOTE : "");
+                 "Match %d of %d%s [Next: Right/Down | Prev: Left/Up | Enter: Done]",
+                 idx + 1, find_hit_count, find_hits_capped ? "+" : "");
         draw_screen();
 
         int ch = getch();
@@ -1697,7 +1687,8 @@ void replace_text(void) {
     int search_len = strlen(search_str);
     int replace_len = strlen(replace_str);
     int replace_all = 0;
-    int scan_truncated = 0;
+
+    if (search_len == 0) return;   /* an empty match would never advance */
 
     save_undo_state_batch(0, line_count);
 
@@ -1709,35 +1700,24 @@ void replace_text(void) {
         if (!lines[i]) continue;
 
         int line_changed = 0;
-        char current_buf[MAX_LINE_LEN];
-        strncpy(current_buf, lines[i], sizeof(current_buf) - 1);
-        current_buf[MAX_LINE_LEN - 1] = '\0';
-
-        char lower_line[MAX_LINE_LEN], lower_search[128];
-        /* Past MAX_LINE_LEN the copy above holds nothing to match against. */
         int ll = (int)strlen(lines[i]);
-        if (ll >= MAX_LINE_LEN) {
-            ll = MAX_LINE_LEN - 1;
-            scan_truncated = 1;
-        }
 
-        for (int j = 0; j < ll; j++)
-            lower_line[j] = tolower((unsigned char)current_buf[j]);
-        lower_line[ll] = '\0';
+        /* Count the matches first: each can grow the line, so the result is
+         * sized for the longest it can be. */
+        int hits = 0;
+        for (const char *p = lines[i]; (p = ci_find(p, search_str, search_len)) != NULL; p++)
+            hits++;
+        if (hits == 0) continue;
 
-        for (int j = 0; j < search_len && j < 127; j++)
-            lower_search[j] = tolower((unsigned char)search_str[j]);
-        lower_search[search_len < 127 ? search_len : 127] = '\0';
-
-        if (strstr(lower_line, lower_search) == NULL) continue;
-
-        char buffer[MAX_LINE_LEN];
+        int growth = replace_len > search_len ? replace_len - search_len : 0;
+        char *buffer = malloc((size_t)ll + (size_t)hits * (size_t)growth + 1);
+        if (!buffer) continue;
         int b_idx = 0;
         int orig_idx = 0;
 
         while (orig_idx < ll) {
             if (orig_idx + search_len <= ll &&
-                strncmp(&lower_line[orig_idx], lower_search, search_len) == 0) {
+                ci_match(lines[i] + orig_idx, search_str, search_len)) {
 
                 int do_replace = 0;
 
@@ -1772,9 +1752,9 @@ void replace_text(void) {
                     } else if (confirm == 'q' || confirm == 'Q' || confirm == 27) {
                         clear_find_hits();
                         snprintf(status_msg, sizeof(status_msg),
-                                 "Replacement cancelled. Replaced %d occurrence(s).%s",
-                                 replacements,
-                                 scan_truncated ? LONG_LINE_NOTE : "");
+                                 "Replacement cancelled. Replaced %d occurrence(s).",
+                                 replacements);
+                        free(buffer);
                         return;
                     } else {
                         do_replace = 0;
@@ -1782,23 +1762,16 @@ void replace_text(void) {
                 }
 
                 if (do_replace) {
-                    for (int r = 0; r < replace_len && b_idx < MAX_LINE_LEN - 1; r++) {
-                        buffer[b_idx++] = replace_str[r];
-                    }
+                    memcpy(buffer + b_idx, replace_str, (size_t)replace_len);
+                    b_idx += replace_len;
                     orig_idx += search_len;
                     replacements++;
                     line_changed = 1;
                 } else {
-                    if (b_idx < MAX_LINE_LEN - 1) {
-                        buffer[b_idx++] = current_buf[orig_idx];
-                    }
-                    orig_idx++;
+                    buffer[b_idx++] = lines[i][orig_idx++];
                 }
             } else {
-                if (b_idx < MAX_LINE_LEN - 1) {
-                    buffer[b_idx++] = current_buf[orig_idx];
-                }
-                orig_idx++;
+                buffer[b_idx++] = lines[i][orig_idx++];
             }
         }
         buffer[b_idx] = '\0';
@@ -1808,6 +1781,7 @@ void replace_text(void) {
             lines[i] = strdup(buffer);
             is_modified = 1;
         }
+        free(buffer);
 
         /* The line is settled: its hits no longer describe the text. Every line
          * is visited, so this empties the list by the time the loop ends. */
@@ -1818,8 +1792,7 @@ void replace_text(void) {
         find_hit_current = -1;
     }
 
-    snprintf(status_msg, sizeof(status_msg), "Replaced %d occurrence(s).%s",
-             replacements, scan_truncated ? LONG_LINE_NOTE : "");
+    snprintf(status_msg, sizeof(status_msg), "Replaced %d occurrence(s).", replacements);
 }
 
 /* ---------- Line Jump and Processing ---------- */
