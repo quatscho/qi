@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.90 (2026)
+ * Version: 1.1.91 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -33,7 +33,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.90"
+#define VERSION "1.1.91"
 /* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
 #define LONG_LINE_NOTE " (long lines: first 511 bytes)"
 
@@ -3384,10 +3384,10 @@ int main(int argc, char *argv[]) {
         }
         else if (ch == CTRL_KEY('b')) {
             current_line = line_count - 1; cursor_x = 0;
-            int max_displayable_lines = LINES - 4;
-            scroll_y = current_line - max_displayable_lines + 1;
-            scroll_row = 0;
-            if (scroll_y < 0) scroll_y = 0;
+            /* Back a screen in rows from the last line's first row, so it lands
+             * on the bottom row: the lines above may be taller than one row. */
+            scroll_y = current_line; scroll_row = 0;
+            scroll_view_rows(-(visible_rows() - 1));
         }
         else if (ch == CTRL_KEY('k')) {
             /* If a mouse selection is active, cut just the selected text;

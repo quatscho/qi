@@ -356,6 +356,16 @@ check "a bracket below the view is scrolled to" 1 "$(screen_has 'Y)')"
 check "and its cursor row is on the window" 1 \
     "$($Q display -p -t t '#{cursor_y}' | awk '{ print ($1 >= 2 && $1 <= 26) }')"
 
+# The bottom of the file is counted in rows too: a tall line above the last one
+# makes a line count place the view too low, so the last line is never drawn.
+tailmid='BEGIN { for (i=1;i<=19;i++) printf "line %d\n", i; s=""; for (i=0;i<10*115;i++) s=s "a"; print s; for (i=21;i<=30;i++) printf "line %d\n", i }'
+start "awk '$tailmid'"
+char 02                                     # Ctrl+B
+says "Ctrl+B lands on the last line" "Ln: 30 Col:"
+lastrow=$($Q capture-pane -p -t t | grep -n 'line 30' | cut -d: -f1)
+check "and draws it under the cursor" "$(( ${lastrow:-0} - 1 ))" \
+    "$($Q display -p -t t '#{cursor_y}')"
+
 # ---- 15. ASCII editing is unchanged: one byte per key -----------------
 start "printf 'abcdef\nsecond\n'"
 $Q send-keys -t t -N 3 Right; sleep 0.4
