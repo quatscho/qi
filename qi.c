@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.92 (2026)
+ * Version: 1.1.93 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -34,7 +34,9 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.92"
+#define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
+#define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
+#define VERSION "1.1.93"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -98,6 +100,10 @@ int scroll_y = 0;
 static int scroll_row = 0;
 char current_filename[256] = "untitled.txt";
 char status_msg[1024] = "";
+/* What the status row showed last and when that text first appeared: a message
+ * holds the row for STATUS_MSG_TTL_MS and then hands it back (draw_screen()). */
+static char status_msg_shown[1024] = "";
+static double status_msg_at = 0.0;
 int is_modified = 0;
 int mod_count = 0;
 int overwrite_mode = 0;
@@ -1353,6 +1359,14 @@ static int mode_pair(void) {
     return PAIR_GREEN;
 }
 
+/* Milliseconds on the monotonic clock: a wall-clock adjustment must not make
+ * an old message young again. */
+static double mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+}
+
 void draw_screen(void) {
     update_bracket_match();
 
@@ -1524,6 +1538,17 @@ void draw_screen(void) {
                 attroff(A_DIM);
             }
         }
+    }
+
+    /* A message keeps the row for a few seconds, then the row goes back to the
+     * cursor readout. Any change re-arms the clock, so a message that replaces
+     * another gets a full life of its own. */
+    if (strcmp(status_msg, status_msg_shown) != 0) {
+        snprintf(status_msg_shown, sizeof(status_msg_shown), "%s", status_msg);
+        status_msg_at = mono_ms();
+    } else if (status_msg[0] && mono_ms() - status_msg_at > STATUS_MSG_TTL_MS) {
+        status_msg[0] = '\0';
+        status_msg_shown[0] = '\0';
     }
 
     move(LINES - 2, 0); clrtoeol();
@@ -3148,7 +3173,20 @@ int main(int argc, char *argv[]) {
 
     while (1) {
         draw_screen();
+        /* Only input redraws the screen, so wake now and then while a message
+         * is up; without that an idle editor keeps it forever. The read goes
+         * back to blocking at once for the handlers below. */
+        wtimeout(stdscr, status_msg[0] ? STATUS_TICK_MS : -1);
         int ch = getch();
+        wtimeout(stdscr, -1);
+
+        /* A signal interrupts the read, so this comes before ERR is taken for
+         * a tick of the clock. */
+        if (got_fatal_signal) {
+            if (is_modified && !read_only_mode) save_file();
+            break;
+        }
+        if (ch == ERR) continue;
 
         if (ch == 27) {
             nodelay(stdscr, TRUE);
@@ -3258,11 +3296,6 @@ int main(int argc, char *argv[]) {
         }
 
         status_msg[0] = '\0';
-
-        if (got_fatal_signal) {
-            if (is_modified && !read_only_mode) save_file();
-            break;
-        }
 
         if (file_mtime != 0 && strcmp(current_filename, "untitled.txt") != 0) {
             struct stat st;

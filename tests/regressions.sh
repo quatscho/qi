@@ -378,6 +378,16 @@ $Q send-keys -t t DC; sleep 0.3
 char 13
 check "ASCII: backspace and Delete still remove one byte" "abef" "$(saved_line)"
 
+# ---- 16. A status message expires with nobody typing -----------------
+# Ctrl+X reports the mode change, and no further key is sent: the row has to
+# give the message back on its own, or the screen is left showing a stale one.
+start "printf 'alpha\nbeta\n'"
+char 18                                    # Ctrl+X: overwrite mode
+says "a mode change reports itself" "Mode: OVERWRITE"
+sleep 5.5                                  # longer than the message's life
+row_lacks "the message expires without a keystroke" 29 "Mode: OVERWRITE"
+says "and the row reports the cursor again" "Ln: 1"
+
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
     exit 1

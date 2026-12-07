@@ -4,7 +4,7 @@
 
 **qi** (pronounced *key*) is a lightweight, ncurses-based terminal text editor written in C. It targets macOS and Linux and emphasises simplicity, low memory use, and support for files of any size.
 
-- **Current version**: 1.1.91
+- **Current version**: 1.1.93
 - **License**: GPL v3 (as of v1.1.9; earlier versions are proprietary)
 - **Author**: Christopher Camacho
 - **Repository**: https://github.com/quatscho/qi
@@ -49,7 +49,7 @@
 
 | Symbol | Value / Type | Purpose |
 |---|---|---|
-| `VERSION` | `"1.1.92"` | Version string shown in title bar and `--version` |
+| `VERSION` | `"1.1.93"` | Version string shown in title bar and `--version` |
 | `MAX_LINE_LEN` | 512 | Maximum bytes per line (a cap on growth; loaded lines may be longer) |
 | `MAX_UNDO` / `UNDO_CAP` | 500 | Undo/redo ring buffer capacity |
 | `UNDO_BUDGET_BYTES` | 32 MB | Cap on the bytes held by both rings together |
@@ -183,7 +183,7 @@ The status bar (bottom two rows) shows:
 - `Ln:` / `Col:` cursor position
 - Mode badge: **RO** (read-only, red), **OW** (overwrite, yellow), **RW** (read-write, green)
 - Auto-save countdown / last-save time
-- Status messages (search results, errors, etc.)
+- Status messages (search results, errors, etc.), which hold the row for `STATUS_MSG_TTL_MS` (4 s) and then give it back to the cursor readout: `draw_screen()` stamps the text the first time it appears and drops it once that has passed, and the main loop wakes every `STATUS_TICK_MS` (500 ms) while a message is up, so a message expires with nobody typing rather than waiting for the next key.
 
 The title bar (top row) shows the current directory path.
 
