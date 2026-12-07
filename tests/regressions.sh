@@ -282,7 +282,53 @@ $Q send-keys -t t -H e6 97 41; sleep 0.6
 check "a broken sequence leaves the command prompt alone" "$clear" \
     "$($Q display -p -t t '#{cursor_x}') $(row 22)"
 
-# ---- 14. ASCII editing is unchanged: one byte per key -----------------
+# ---- 14. A line taller than the window scrolls within itself --------
+# 900 five-byte tokens on one line: about 39 rows of 114 columns against a
+# 25-row text area, so the line cannot be seen at once.
+tall='BEGIN { s=""; for (i=0;i<900;i++) s = s sprintf("R%03d ", i); print s; print "end" }'
+start "awk '$tall'" 1.8
+row_has "the tall line starts at its first row" 3 "R000 R001"
+$Q send-keys -t t NPage; sleep 1.0
+row_lacks "PgDn scrolls inside the line" 3 "R000"
+says "the cursor stays on that line" "Ln: 1 Col:"
+check "and on a row the window shows" 1 \
+    "$($Q display -p -t t '#{cursor_y}' | awk '{ print ($1 >= 2 && $1 <= 26) }')"
+$Q send-keys -t t -H 14; sleep 0.8           # Ctrl+T
+row_has "Ctrl+T returns to the first row of the line" 3 "R000 R001"
+$Q send-keys -t t -N 40 Down; sleep 1.4
+row_lacks "Down keeps scrolling past the last visible row" 3 "R000"
+says "40 rows down reaches the second line" "Ln: 2 Col:"
+
+# A click on the top visible row maps through the scrolled position: column 0
+# there is a byte rows into the line, so typing lands just before the token the
+# row starts with rather than at the start of the line.
+$Q send-keys -t t -H 14; sleep 0.6
+$Q send-keys -t t NPage; sleep 0.8
+row_lacks "the click starts from a scrolled row" 3 "R000 R001"
+top_token=$(row 3 | awk '{ print $3 }')
+click 3 5
+$Q send-keys -t t -l "X"; sleep 0.6
+char 13
+check "a click on a scrolled row maps to that row" 1 \
+    "$(grep -c "X$top_token" "$TMP/buf.txt")"
+
+# The wheel moves rows too, not file lines: three rows is 69 tokens of five.
+$Q send-keys -t t -H 14; sleep 0.6
+$Q send-keys -t t -l "$(printf '\033[<65;6;3M')"; sleep 0.7
+row_has "the wheel scrolls rows of a tall line" 3 "R069 R070"
+
+# The same at the end of a file: a huge last line must still scroll rather
+# than pin the cursor, and the view must stop with its last row on screen.
+tailtall='BEGIN { for (i=1;i<=29;i++) printf "line %d\n", i; s=""; for (i=0;i<900;i++) s = s sprintf("R%03d ", i); print s }'
+start "awk '$tailtall'" 1.8
+$Q send-keys -t t -H 02; sleep 0.8           # Ctrl+B
+$Q send-keys -t t -N 40 Down; sleep 1.6
+says "the last line keeps scrolling at the end of the file" "Ln: 30 Col:"
+row_lacks "the view moved into the tall last line" 3 "line 7"
+check "and the cursor stays on a visible row" 1 \
+    "$($Q display -p -t t '#{cursor_y}' | awk '{ print ($1 >= 2 && $1 <= 26) }')"
+
+# ---- 15. ASCII editing is unchanged: one byte per key -----------------
 start "printf 'abcdef\nsecond\n'"
 $Q send-keys -t t -N 3 Right; sleep 0.4
 $Q send-keys -t t BSpace; sleep 0.3

@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.84 (2026)
+ * Version: 1.1.85 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -37,7 +37,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.84"
+#define VERSION "1.1.85"
 /* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
 #define LONG_LINE_NOTE " (long lines: first 511 bytes)"
 
@@ -98,6 +98,9 @@ int line_count = 0;           /* active lines                        */
 int current_line = 0;
 int cursor_x = 0;
 int scroll_y = 0;
+/* Display row of scroll_y shown at the top of the text area, so a line taller
+ * than the window can be scrolled within itself. */
+static int scroll_row = 0;
 char current_filename[256] = "untitled.txt";
 char status_msg[1024] = "";
 int is_modified = 0;
@@ -204,10 +207,33 @@ static void clamp_cursor_x(void) {
     if (cursor_x > len) cursor_x = len;
 }
 
-/* Keep scroll_y inside [0, line_count - visible_rows()]. */
+static int line_display_rows(int idx);   /* wrapped-line geometry, defined below */
+static void scroll_view_rows(int n);
+
+/* Keep the top of the view inside the file, on a row scroll_y has, and never
+ * so far down that the rest of the file could not fill the text area.  The
+ * fill test has to count rows: a line taller than the area below the top of
+ * the view is enough on its own, where a line-count bound would pull the view
+ * back and stop the last line scrolling. */
 static void clamp_scroll(void) {
-    if (scroll_y > line_count - visible_rows()) scroll_y = line_count - visible_rows();
+    int rows;
+    if (scroll_y >= line_count) scroll_y = line_count - 1;
     if (scroll_y < 0) scroll_y = 0;
+    rows = line_display_rows(scroll_y);
+    if (scroll_row > rows - 1) scroll_row = rows - 1;
+    if (scroll_row < 0) scroll_row = 0;
+
+    /* With one row per line the count of lines below already settles this, so
+     * the walk only runs near the end of a file, where few lines are left. */
+    if (scroll_y > line_count - visible_rows()) {
+        int below = rows - scroll_row;
+        for (int i = scroll_y + 1; i < line_count; i++) below += line_display_rows(i);
+        while (below < visible_rows() && (scroll_y > 0 || scroll_row > 0)) {
+            scroll_view_rows(-1);
+            below = line_display_rows(scroll_y) - scroll_row;
+            for (int i = scroll_y + 1; i < line_count; i++) below += line_display_rows(i);
+        }
+    }
 }
 
 /* Scroll so the cursor line sits in the middle of the text area. */
@@ -216,6 +242,7 @@ static void center_viewport(void) {
     if (scroll_y < 0) scroll_y = 0;
     if (scroll_y > line_count - visible_rows()) scroll_y = line_count - visible_rows();
     if (scroll_y < 0) scroll_y = 0;
+    scroll_row = 0;
 }
 
 /* ---------- Line Swapping Feature ---------- */
@@ -237,7 +264,7 @@ static void swap_line_up(void) {
 
     clamp_cursor_x();
 
-    if (current_line < scroll_y) scroll_y = current_line;
+    if (current_line < scroll_y) { scroll_y = current_line; scroll_row = 0; }
 }
 
 static void swap_line_down(void) {
@@ -261,6 +288,7 @@ static void swap_line_down(void) {
     int max_displayable_lines = LINES - 4;
     if (current_line >= scroll_y + max_displayable_lines) {
         scroll_y = current_line - max_displayable_lines + 1;
+        scroll_row = 0;
     }
 }
 
@@ -386,45 +414,57 @@ static void move_display_rows(int n) {
     }
 }
 
-/* Screen row of the cursor, counted from the first row of the text area. */
+/* Screen row of the cursor, counted from the first row of the text area.  The
+ * view can start part-way down a very tall line, which scroll_row holds. */
 static int cursor_screen_row(void) {
     int row = 0, row_in_line;
     for (int i = scroll_y; i < current_line && i < line_count; i++)
         row += line_display_rows(i);
     display_pos(current_line, cursor_x, &row_in_line, NULL);
-    return row + row_in_line;
+    return row + row_in_line - scroll_row;
 }
 
-/* Keep the cursor on a row the text area actually shows. A line taller than the
- * area cannot scroll any further within itself, so its last visible row is as
- * far as the cursor can go. */
-static void clamp_cursor_to_view(void) {
-    int row_in_line, dcol, start, last;
-    display_pos(current_line, cursor_x, &row_in_line, &dcol);
-    start = cursor_screen_row() - row_in_line;
-    last = visible_rows() - 1 - start;
-    if (last < 0) last = 0;
-    if (row_in_line > last)
-        cursor_x = byte_at_display(current_line, last, dcol);
+/* Move the view by n display rows, negative towards the top of the file: this
+ * is what scrolls inside a line taller than the text area. */
+static void scroll_view_rows(int n) {
+    while (n > 0) {
+        if (scroll_row + 1 < line_display_rows(scroll_y)) { scroll_row++; n--; }
+        else if (scroll_y < line_count - 1) { scroll_y++; scroll_row = 0; n--; }
+        else break;
+    }
+    while (n < 0) {
+        if (scroll_row > 0) { scroll_row--; n++; }
+        else if (scroll_y > 0) {
+            scroll_y--;
+            scroll_row = line_display_rows(scroll_y) - 1;
+            n++;
+        } else break;
+    }
+}
+
+/* Bring the cursor back onto a visible row after the view moved on its own,
+ * as the scroll wheel does. */
+static void pull_cursor_into_view(void) {
+    int row = cursor_screen_row();
+    if (row < 0) move_display_rows(-row);
+    else if (row >= visible_rows()) move_display_rows(visible_rows() - 1 - row);
 }
 
 /* Scroll just enough to keep a few wrapped rows between the cursor and the
- * edges of the text area. */
+ * edges of the text area.  A line taller than the area scrolls within itself,
+ * so the cursor is never held at the last row the window can show. */
 static void scroll_into_view(void) {
     int margin = (visible_rows() > 6) ? 3 : 0;
     int row;
-    if (current_line < scroll_y) scroll_y = current_line;
+    if (current_line < scroll_y) {
+        scroll_y = current_line;
+        scroll_row = 0;
+    }
     row = cursor_screen_row();
-    while (row < margin && scroll_y > 0) {
-        scroll_y--;
-        row = cursor_screen_row();
-    }
-    while (row >= visible_rows() - margin && scroll_y < line_count - 1) {
-        scroll_y++;
-        row = cursor_screen_row();
-    }
+    if (row < margin) scroll_view_rows(row - margin);
+    else if (row >= visible_rows() - margin)
+        scroll_view_rows(row - (visible_rows() - margin - 1));
     clamp_scroll();
-    clamp_cursor_to_view();
 }
 
 /* Page by display rows, holding the cursor's screen row so a page moves the
@@ -434,11 +474,10 @@ static void page_display_rows(int rows) {
     int after;
     move_display_rows(rows);
     after = cursor_screen_row();
-    scroll_y += after - before;
+    scroll_view_rows(after - before);
     clamp_scroll();
     after = cursor_screen_row();
     if (after < 0 || after >= visible_rows()) scroll_into_view();
-    else clamp_cursor_to_view();
 }
 
 /* ---------- Memory & Line Management ---------- */
@@ -1090,7 +1129,7 @@ void load_file(const char *filename) {
         fclose(fp);
         ensure_one_line();
         strncpy(current_filename, filename, sizeof(current_filename) - 1);
-        scroll_y = 0; current_line = 0; cursor_x = 0; is_modified = 0;
+        scroll_y = 0; scroll_row = 0; current_line = 0; cursor_x = 0; is_modified = 0;
     } else {
         strncpy(current_filename, filename, sizeof(current_filename) - 1);
         ensure_one_line();
@@ -1341,6 +1380,11 @@ void draw_screen(void) {
 
         char *line = lines[file_line_index];
         int len = strlen(line);
+        /* The first line can be scrolled into, so start at the byte its top
+         * visible row begins with. */
+        int start_byte = (file_line_index == scroll_y)
+                             ? byte_at_display(file_line_index, scroll_row, 0)
+                             : 0;
         int disp_len = utf8_display_width(line);
         int current_phys_row = physical_row;
         int current_phys_col = gutter_width;
@@ -1363,7 +1407,7 @@ void draw_screen(void) {
         int span_idx = 0;
         int fh = 0;   /* advances through the search hits on this line */
         while (fh < find_hit_count && find_hits[fh].line < file_line_index) fh++;
-        int j = 0;
+        int j = start_byte;
         while (j < len) {
             if (current_phys_col >= wrap_col) {
                 current_phys_row++; current_phys_col = gutter_width;
@@ -2593,18 +2637,11 @@ static void handle_mouse_event(void) {
     if (getmouse(&me) == OK) {
         int scroll_speed = 3;
         if (me.bstate & SCROLL_UP_BTN) {
-            /* Scroll up */
-            scroll_y -= scroll_speed;
-            if (scroll_y < 0) scroll_y = 0;
-            if (current_line < scroll_y) current_line = scroll_y;
+            scroll_view_rows(-scroll_speed);
+            pull_cursor_into_view();
         } else if (me.bstate & SCROLL_DOWN_BTN) {
-            /* Scroll down */
-            int mdl = LINES - 4;
-            scroll_y += scroll_speed;
-            if (scroll_y > line_count - 1) scroll_y = line_count - 1;
-            if (scroll_y < 0) scroll_y = 0;
-            if (current_line < scroll_y) current_line = scroll_y;
-            else if (current_line >= scroll_y + mdl) current_line = scroll_y + mdl - 1;
+            scroll_view_rows(scroll_speed);
+            pull_cursor_into_view();
         } else if (me.bstate & (BUTTON1_PRESSED | BUTTON1_DOUBLE_CLICKED | BUTTON1_TRIPLE_CLICKED)) {
             int click_row = (int)me.y;
             int click_col = (int)me.x;
@@ -2615,11 +2652,13 @@ static void handle_mouse_event(void) {
                 /* Same rows and columns the cursor moves by, so a click on a
                  * wrapped row lands where Down/Right would put the cursor. */
                 for (int i = scroll_y; i < line_count && phys < LINES - 2; i++) {
-                    int vrows = line_display_rows(i);
+                    int first = (i == scroll_y) ? scroll_row : 0;
+                    int vrows = line_display_rows(i) - first;
                     if (click_row < phys + vrows) {
                         int col_within = click_col - gw_m;
                         if (col_within < 0) col_within = 0;
-                        int new_cx = byte_at_display(i, click_row - phys, col_within);
+                        int new_cx = byte_at_display(i, first + (click_row - phys),
+                                                     col_within);
                         current_line = i;
                         cursor_x = new_cx;
                         found = 1;
@@ -2777,6 +2816,7 @@ static void handle_enter_key(int paste_batch_active) {
     int max_displayable_lines = LINES - 4;
     if (current_line >= scroll_y + max_displayable_lines) {
         scroll_y = current_line - max_displayable_lines + 1;
+        scroll_row = 0;
         if (scroll_y < 0) scroll_y = 0;
     }
 }
@@ -3151,6 +3191,7 @@ int main(int argc, char *argv[]) {
                         scroll_y = current_line;
                     else if (current_line >= scroll_y + mdl)
                         scroll_y = current_line - mdl + 1;
+                    scroll_row = 0;
                     if (scroll_y < 0) scroll_y = 0;
                 } else {
                     snprintf(status_msg, sizeof(status_msg), "No matching bracket.");
@@ -3313,11 +3354,14 @@ int main(int argc, char *argv[]) {
                 snprintf(status_msg, sizeof(status_msg), "Mode: %s", overwrite_mode ? "OVERWRITE" : "INSERT");
             }
         }
-        else if (ch == CTRL_KEY('t')) { current_line = 0; cursor_x = 0; scroll_y = 0; }
+        else if (ch == CTRL_KEY('t')) {
+            current_line = 0; cursor_x = 0; scroll_y = 0; scroll_row = 0;
+        }
         else if (ch == CTRL_KEY('b')) {
             current_line = line_count - 1; cursor_x = 0;
             int max_displayable_lines = LINES - 4;
             scroll_y = current_line - max_displayable_lines + 1;
+            scroll_row = 0;
             if (scroll_y < 0) scroll_y = 0;
         }
         else if (ch == CTRL_KEY('k')) {
