@@ -4,7 +4,7 @@
 
 **qi** (pronounced *key*) is a lightweight, ncurses-based terminal text editor written in C. It targets macOS and Linux and emphasises simplicity, low memory use, and support for files of any size.
 
-- **Current version**: 1.1.94
+- **Current version**: 1.1.95
 - **License**: GPL v3 (as of v1.1.9; earlier versions are proprietary)
 - **Author**: Christopher Camacho
 - **Repository**: https://github.com/quatscho/qi
@@ -49,7 +49,7 @@
 
 | Symbol | Value / Type | Purpose |
 |---|---|---|
-| `VERSION` | `"1.1.94"` | Version string shown in title bar and `--version` |
+| `VERSION` | `"1.1.95"` | Version string shown in title bar and `--version` |
 | `MAX_LINE_LEN` | 512 | Maximum bytes per line (a cap on growth; loaded lines may be longer) |
 | `MAX_UNDO` / `UNDO_CAP` | 500 | Undo/redo ring buffer capacity |
 | `UNDO_BUDGET_BYTES` | 32 MB | Cap on the bytes held by both rings together |
@@ -58,6 +58,7 @@
 | `gutter_visible` | `int` | 1 = show line numbers; toggled by F4 or `-L` flag |
 | `syntax_highlight_enabled` | `int` | 1 = syntax on; toggled by F5 |
 | `create_backup` | `int` | 1 = create `.bak` before save; set by `-b` flag |
+| `trim_trailing` | `int` | 1 = strip trailing spaces and tabs when saving; set by `-t` flag |
 | `file_mtime` | `time_t` | mtime captured on load/save; used for external-change detection |
 | `got_fatal_signal` | `volatile sig_atomic_t` | Set by SIGTERM/SIGHUP handler; triggers safe exit |
 | `clipboard_line` | `char *` | Internal clipboard for cut/copy/paste line operations |
@@ -73,6 +74,7 @@
 | `-r` / `--read-only` | Open in read-only mode |
 | `-L` / `--no-line-numbers` | Start with gutter hidden |
 | `-b` / `--backup` | Create `.bak` backup before each save |
+| `-t` / `--trim` | Strip trailing spaces and tabs from every line when saving |
 | `+N` or `:N` | Open at line N |
 
 Invoking the binary as `view` or `roqi` also enables read-only mode automatically.
@@ -208,6 +210,7 @@ The help window is a scrollable ncurses popup. The top border uses `ACS_RTEE` (`
 - **Bracketed paste**: Enabled via `\033[?2004h`; `is_pasting` flag suppresses per-character undo records during paste.
 - **Mouse**: `BUTTON1_PRESSED` for click-to-position; `BUTTON4_PRESSED` / `BUTTON5_PRESSED` for scroll wheel. Terminal native selection requires Shift+click (ncurses captures unmodified mouse events). A click maps through the same geometry as cursor motion (`line_display_rows()` and `byte_at_display()`), so it lands on a wrapped row where Down would and, inside a wide character, on that character's first byte.
 - **Backup**: When `-b` is set, `save_file()` copies the existing file to `filename.bak` before writing. Checks for existing `.bak` before overwriting.
+- **Trailing whitespace**: `save_file()` writes every line exactly as the buffer holds it. Only `-t` strips trailing spaces and tabs, and it strips them from the buffer as well so the two still agree; before 1.1.95 every save did this silently, which broke Markdown hard breaks and generated files.
 - **Swap recovery**: On open, qi checks for a `.swp` file and offers recovery.
 - **Gutter width**: Scales dynamically with line count (number of digits + 3 for ` │ ` separator). When `gutter_visible = 0`, all width calculations use full `COLS`.
 - **Auto-save**: Periodic auto-save with configurable interval; status bar shows countdown.

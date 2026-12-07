@@ -403,6 +403,27 @@ click 4 6                                  # first text cell of the glyph's row
 says "a click on that row selects the glyph" "Ln: 1 Col: 114"
 check "and the cursor is drawn on that row, not the one above" 3 "$(cursor_row)"
 
+# ---- 18. Save keeps trailing whitespace unless asked to trim it -------
+# Markdown hard breaks, generated files and patches carry meaning there, so
+# the trim every save used to perform is now the -t flag's job. A character is
+# typed before saving, so the file on disk is only right if the save rewrote
+# it; the fixture alone would satisfy these checks with no save at all.
+wsfix='keep these   \na\t\nthird\n'
+start "printf '$wsfix'"
+$Q send-keys -t t -l "X"; sleep 0.4
+char 13                                    # Ctrl+S
+check "save keeps trailing spaces by default" "Xkeep these   " "$(saved_line)"
+check "and a trailing tab survives too" "$(printf 'a\t')" "$(sed -n 2p "$TMP/buf.txt")"
+
+stop
+printf "$wsfix" > "$TMP/buf.txt"
+$Q new-session -d -s t -x 120 -y 29 "cd $TMP && TERM=xterm-256color $QI -t buf.txt"
+sleep 1.4
+$Q send-keys -t t -l "X"; sleep 0.4
+char 13                                    # Ctrl+S
+check "-t trims trailing spaces on request" "Xkeep these" "$(saved_line)"
+check "and trims a trailing tab as well" "a" "$(sed -n 2p "$TMP/buf.txt")"
+
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
     exit 1

@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.94 (2026)
+ * Version: 1.1.95 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -36,7 +36,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.94"
+#define VERSION "1.1.95"
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -110,6 +110,7 @@ int overwrite_mode = 0;
 static int is_pasting = 0;
 static int read_only_mode = 0;
 int create_backup = 0;
+int trim_trailing = 0;   /* -t: strip trailing blanks when saving */
 
 static time_t file_mtime = 0;
 static volatile sig_atomic_t got_fatal_signal = 0;
@@ -1264,9 +1265,11 @@ void save_file(void) {
     FILE *fp = fopen(current_filename, "w");
     if (fp) {
         for (int i = 0; i < line_count; i++) {
-            int len = strlen(lines[i]);
-            while (len > 0 && (lines[i][len-1] == ' ' || lines[i][len-1] == '\t'))
-                lines[i][--len] = '\0';
+            if (trim_trailing) {
+                int len = strlen(lines[i]);
+                while (len > 0 && (lines[i][len-1] == ' ' || lines[i][len-1] == '\t'))
+                    lines[i][--len] = '\0';
+            }
             fprintf(fp, "%s\n", lines[i]);
         }
         fclose(fp);
@@ -3115,6 +3118,7 @@ int main(int argc, char *argv[]) {
             printf("  -r, --read-only        Open file in read-only mode\n");
             printf("  -L, --no-line-numbers  Disable line numbers on startup\n");
             printf("  -b, --backup           Create a backup copy before saving\n");
+            printf("  -t, --trim             Strip trailing whitespace when saving\n");
             return 0;
         } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--version") == 0) {
             printf("qi text editor v%s\n", VERSION);
@@ -3125,6 +3129,8 @@ int main(int argc, char *argv[]) {
             gutter_visible = 0;
         } else if (strcmp(argv[i], "-b") == 0 || strcmp(argv[i], "--backup") == 0) {
             create_backup = 1;
+        } else if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--trim") == 0) {
+            trim_trailing = 1;
         } else if (argv[i][0] == '+' || argv[i][0] == ':') {
             target_line_arg = argv[i];
         } else if (!target_filename) {
