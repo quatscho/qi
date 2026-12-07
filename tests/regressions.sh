@@ -346,6 +346,16 @@ row_lacks "the view moved into the tall last line" 3 "line 7"
 check "and the cursor stays on a visible row" 1 \
     "$($Q display -p -t t '#{cursor_y}' | awk '{ print ($1 >= 2 && $1 <= 26) }')"
 
+# A bracket below the view is reached by rows, not by a line count: 1 + 30 +
+# 20 rows sit above the target, so its line index (22) looks visible while it
+# is far past the bottom edge.
+brkjump='BEGIN { print "("; s=""; for (i=0;i<30*115;i++) s=s "a"; print s; for (i=0;i<20;i++) print "x"; print "Y)" }'
+start "awk '$brkjump'"
+$Q send-keys -t t -l "$(printf '\033b')"; sleep 1.2
+check "a bracket below the view is scrolled to" 1 "$(screen_has 'Y)')"
+check "and its cursor row is on the window" 1 \
+    "$($Q display -p -t t '#{cursor_y}' | awk '{ print ($1 >= 2 && $1 <= 26) }')"
+
 # ---- 15. ASCII editing is unchanged: one byte per key -----------------
 start "printf 'abcdef\nsecond\n'"
 $Q send-keys -t t -N 3 Right; sleep 0.4

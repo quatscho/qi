@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.89 (2026)
+ * Version: 1.1.90 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -33,7 +33,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.89"
+#define VERSION "1.1.90"
 /* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
 #define LONG_LINE_NOTE " (long lines: first 511 bytes)"
 
@@ -454,12 +454,13 @@ static void pull_cursor_into_view(void) {
     else if (row >= visible_rows()) move_display_rows(visible_rows() - 1 - row);
 }
 
-/* Scroll just enough to keep a few wrapped rows between the cursor and the
- * edges of the text area.  A line taller than the area scrolls within itself,
- * so the cursor is never held at the last row the window can show. */
-static void scroll_into_view(void) {
-    int margin = (visible_rows() > 6) ? 3 : 0;
+/* Scroll the view until the cursor is inside it, `margin` rows clear of the
+ * edges when there is room for them.  A line taller than the area scrolls
+ * within itself, so the cursor is never held at the last row the window can
+ * show. */
+static void keep_cursor_in_view(int margin) {
     int row;
+    if (visible_rows() <= 6) margin = 0;
     if (current_line < scroll_y) {
         scroll_y = current_line;
         scroll_row = 0;
@@ -470,6 +471,9 @@ static void scroll_into_view(void) {
         scroll_view_rows(row - (visible_rows() - margin - 1));
     clamp_scroll();
 }
+
+/* Cursor motion keeps three rows of context around the cursor. */
+static void scroll_into_view(void) { keep_cursor_in_view(3); }
 
 /* Page by display rows, holding the cursor's screen row so a page moves the
  * view rather than dragging the cursor to an edge. */
@@ -2840,12 +2844,9 @@ static void handle_enter_key(int paste_batch_active) {
     current_line++; cursor_x = indent_len;
     is_modified = 1;
 
-    int max_displayable_lines = LINES - 4;
-    if (current_line >= scroll_y + max_displayable_lines) {
-        scroll_y = current_line - max_displayable_lines + 1;
-        scroll_row = 0;
-        if (scroll_y < 0) scroll_y = 0;
-    }
+    /* The new line can start one row lower than the cursor was, and a line
+     * count says nothing about where that row is. */
+    keep_cursor_in_view(0);
 }
 
 /* Insert a multi-byte UTF-8 sequence (2–4 bytes) at the cursor.
@@ -3213,15 +3214,10 @@ int main(int argc, char *argv[]) {
                 if (find_matching_bracket(current_line, cursor_x)) {
                     current_line = match_line;
                     cursor_x    = match_col;
-                    int mdl = LINES - 4;
-                    /* The view only loses its row when its top line moves:
-                     * a jump inside the current view must not shift it. */
-                    if (current_line < scroll_y) {
-                        scroll_y = current_line; scroll_row = 0;
-                    } else if (current_line >= scroll_y + mdl) {
-                        scroll_y = current_line - mdl + 1; scroll_row = 0;
-                    }
-                    if (scroll_y < 0) scroll_y = 0;
+                    /* A jump inside the view leaves it alone; one that lands
+                     * outside it moves the view by rows, so tall lines above
+                     * cannot put the target past the bottom edge. */
+                    keep_cursor_in_view(0);
                 } else {
                     snprintf(status_msg, sizeof(status_msg), "No matching bracket.");
                 }
