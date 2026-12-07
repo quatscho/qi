@@ -71,6 +71,18 @@ text() { for c in $(printf '%s' "$1" | sed 's/./& /g'); do $Q send-keys -t t -l 
 CTRL_E=05 CTRL_U=15 CTRL_Y=19
 
 status_line() { $Q capture-pane -p -t t | grep -oE 'Nothing to (redo|undo)!' | head -1; }
+
+# The whole status row, for messages that say more than "Nothing to redo!".
+status_says() { # name, needle
+    if $Q capture-pane -p -t t | tail -1 | grep -qF -- "$2"; then
+        printf 'ok   %s\n' "$1"
+    else
+        printf 'FAIL %s\n       wanted: %s\n       status: %s\n' "$1" "$2" \
+            "$($Q capture-pane -p -t t | tail -1)"
+        fails=$((fails + 1))
+    fi
+}
+
 file_lines() { $Q capture-pane -p -t t | sed -n '1p' | sed 's/[^0-9]//g'; }
 
 # Wait for the header's line count to be $2 ("=") or to be something else
@@ -149,7 +161,8 @@ text aa                                # aaMARKER
 key $CTRL_U
 check "over budget: the undo still applies" "aMARKER" "$(text_line)"
 key $CTRL_Y
-check "over budget: redo is unavailable" "Nothing to redo!" "$(status_line)"
+status_says "over budget: redo names the budget it cannot keep" \
+    "Nothing to redo: this buffer is over the 32 MB budget."
 check "over budget: redo leaves the line alone" "aMARKER" "$(text_line)"
 grew=$(( $(pane_rss) - before ))
 if [ "$grew" -lt 20000 ]; then
@@ -181,9 +194,27 @@ key $CTRL_U
 wait_count "=" "$full"
 check "over budget: the bulk undo restores the buffer" "$full" "$(file_lines)"
 key $CTRL_Y
-check "over budget: no redo state survived the bulk undo" "Nothing to redo!" "$(status_line)"
+status_says "over budget: no redo state survived the bulk undo" \
+    "Nothing to redo: this buffer is over the 32 MB budget."
 key $CTRL_U
 check "over budget: the history is spent" "Nothing to undo!" "$(status_line)"
+
+# ---- 6. the budget says so when it drops history ------------------------
+# ~6 MB holds about five snapshots under the 32 MB budget, so the sixth undo
+# has to drop the oldest one.  The note is drawn for one frame, so every undo
+# is read as it happens.
+start_big 6000                         # ~6 MB
+text aaaaaaaa                          # eight edits to undo
+seen=0
+i=0
+while [ "$i" -lt 8 ]; do
+    key $CTRL_U
+    case "$($Q capture-pane -p -t t | tail -1)" in
+        *"32 MB budget"*) seen=$((seen + 1)) ;;
+    esac
+    i=$((i + 1))
+done
+check "the trim is said once, when the budget drops history" 1 "$seen"
 
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2

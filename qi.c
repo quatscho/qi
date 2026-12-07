@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.87 (2026)
+ * Version: 1.1.88 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -37,7 +37,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.87"
+#define VERSION "1.1.88"
 /* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
 #define LONG_LINE_NOTE " (long lines: first 511 bytes)"
 
@@ -160,6 +160,12 @@ static int redo_top = -1;
  * whole buffer, so an entry count alone does not bound memory. */
 static size_t undo_bytes = 0;
 static size_t redo_bytes = 0;
+
+/* The budget has dropped history that has not been reported yet, and it has
+ * been reported for this buffer: the status row says so once, at the drop,
+ * rather than on every edit that keeps the ring full. */
+static int history_trim_pending = 0;
+static int history_trim_told = 0;
 
 /* Function Declarations */
 void save_undo_state_single(int line_idx);
@@ -848,13 +854,16 @@ static void redo_drop_oldest(void) {
  * undo steps and free nothing.  The one entry left is never dropped, so a
  * snapshot larger than the whole budget still undoes. */
 static void trim_history(void) {
+    int dropped = 0;
     while (undo_bytes + redo_bytes > UNDO_BUDGET_BYTES &&
            undo_count + redo_top + 1 > 1) {
         if (redo_top >= 0 && (undo_count <= 1 || redo_bytes > undo_bytes))
             redo_drop_oldest();
         else
             undo_drop_oldest();
+        dropped = 1;
     }
+    if (dropped && !history_trim_told) history_trim_pending = 1;
 }
 
 /* A new edit makes any pending redo history unreachable. */
@@ -1049,7 +1058,16 @@ void undo(void) {
 
 void redo_op(void) {
     if (read_only_mode) { snprintf(status_msg, sizeof(status_msg), "Cannot redo in Read-Only mode!"); return; }
-    if (redo_top < 0) { snprintf(status_msg, sizeof(status_msg), "Nothing to redo!"); return; }
+    if (redo_top < 0) {
+        /* A buffer larger than the whole budget can never keep a snapshot
+         * (push_redo_snapshot() skips it), so redo is gone for good: say why. */
+        if (snapshot_bytes() > UNDO_BUDGET_BYTES)
+            snprintf(status_msg, sizeof(status_msg),
+                     "Nothing to redo: this buffer is over the 32 MB budget.");
+        else
+            snprintf(status_msg, sizeof(status_msg), "Nothing to redo!");
+        return;
+    }
     UndoOp *op = &redo_buf[redo_top];
 
     /* Record the state redo is about to replace, so undo can come back to it.
@@ -1089,6 +1107,7 @@ void redo_op(void) {
 void load_file(const char *filename) {
     for (int i = 0; i < undo_count; i++) free_op(&undo_buf[(undo_head + i) % UNDO_CAP]);
     undo_head = 0; undo_count = 0; undo_bytes = 0;
+    history_trim_pending = 0; history_trim_told = 0;
     redo_clear();
     clear_find_hits();
 
@@ -1513,11 +1532,19 @@ void draw_screen(void) {
 
     move(LINES - 2, 0); clrtoeol();
     for (int x = 0; x < COLS; x++) mvaddch(LINES - 2, x, ACS_HLINE);
+    /* Losing history outranks the command's own message, but only once. */
+    const char *msg = status_msg;
+    if (history_trim_pending) {
+        history_trim_pending = 0;
+        history_trim_told = 1;
+        msg = "Undo history trimmed to the 32 MB budget.";
+    }
+
     move(LINES - 1, 0); clrtoeol();
 
-    if (strlen(status_msg) > 0) {
+    if (*msg) {
         attron(COLOR_PAIR(PAIR_YELLOW));
-        mvprintw(LINES - 1, 0, "%.*s", COLS - 1, status_msg);
+        mvprintw(LINES - 1, 0, "%.*s", COLS - 1, msg);
         attroff(COLOR_PAIR(PAIR_YELLOW));
     } else {
         int tw_s = COLS - 1 - (line_digits() + 3);
