@@ -317,6 +317,20 @@ $Q send-keys -t t -H 14; sleep 0.6
 $Q send-keys -t t -l "$(printf '\033[<65;6;3M')"; sleep 0.7
 row_has "the wheel scrolls rows of a tall line" 3 "R069 R070"
 
+# A bracket jump from a scrolled row must leave the view alone: the top line
+# does not change, so the view keeps its row instead of snapping back to the
+# line's first row and stranding the cursor on the last visible row.
+$Q send-keys -t t -N 44 Down; sleep 1.8
+$Q send-keys -t t -l "("; sleep 0.4
+$Q send-keys -t t -l ")"; sleep 0.4
+$Q send-keys -t t -N 1 Left; sleep 0.4        # on the ")" just typed
+row_before=$(row 3)
+col_before=$($Q display -p -t t '#{cursor_x}')
+$Q send-keys -t t -l "$(printf '\033b')"; sleep 1.0
+check "a bracket jump on a scrolled row reaches the bracket" "$((col_before - 1))" \
+    "$($Q display -p -t t '#{cursor_x}')"
+check "and leaves the view where it was" "$row_before" "$(row 3)"
+
 # The same at the end of a file: a huge last line must still scroll rather
 # than pin the cursor, and the view must stop with its last row on screen.
 tailtall='BEGIN { for (i=1;i<=29;i++) printf "line %d\n", i; s=""; for (i=0;i<900;i++) s = s sprintf("R%03d ", i); print s }'

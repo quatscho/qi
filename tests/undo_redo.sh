@@ -31,22 +31,37 @@ fails=0
 # write would land on the file written next.
 stop() { $Q kill-server 2>/dev/null; sleep 0.3; }
 
-launch() { # $1 = seconds to let the editor draw
+# Row 3 is the first buffer line, "<gutter><text><padding><right border>", and
+# test content never contains a run of two spaces, so the first such run ends
+# the text.  launch() below reads it too.
+text_line() { $Q capture-pane -p -t t | sed -n '3p' | sed 's/^[^a-zA-Z]*//; s/  .*$//'; }
+
+# Launch on buf.txt and wait until its first line, $1, is drawn: that happens
+# once the file is loaded, so it says the editor is ready for keys.  A fixed
+# delay is a guess that a 34 MB fixture loses under load and that an idle
+# machine pays for nothing; $2 is the limit in seconds (default 60).
+launch() {
     $Q new-session -d -s t -x 100 -y 29 \
         "cd $TMP && TERM=xterm-256color $QI buf.txt"
-    sleep "$1"
-    $Q has-session -t t 2>/dev/null || guard "could not start $QI"
+    i=0
+    while [ "$i" -lt $(( ${2:-60} * 10 )) ]; do
+        $Q has-session -t t 2>/dev/null || guard "could not start $QI"
+        [ "$(text_line)" = "$1" ] && return 0
+        sleep 0.1
+        i=$((i + 1))
+    done
+    guard "the editor was still not showing '$1' after ${2:-60}s"
 }
 
 # Start on a fresh buffer holding one line, $1.
-start() { stop; printf '%s\n' "$1" > "$TMP/buf.txt"; launch 1.2; }
+start() { stop; printf '%s\n' "$1" > "$TMP/buf.txt"; launch "$1"; }
 
-# Start on a large file of $1 lines, settling for $2 seconds (default 2).  A
-# snapshot costs the whole buffer, so a handful of undo steps reaches the budget.
+# Start on a large file of $1 lines.  A snapshot costs the whole buffer, so a
+# handful of undo steps reaches the budget.
 start_big() {
     stop
     awk -v n="$1" 'BEGIN { print "MARKER"; for (i = 1; i < n; i++) printf "%0999d\n", i }' > "$TMP/buf.txt"
-    launch "${2:-2}"
+    launch MARKER
 }
 
 # Keys are spaced well past the paste-batch window, so each one is its own undo
@@ -55,12 +70,26 @@ key()  { $Q send-keys -t t -H "$1"; sleep 0.3; }
 text() { for c in $(printf '%s' "$1" | sed 's/./& /g'); do $Q send-keys -t t -l "$c"; sleep 0.3; done; }
 CTRL_E=05 CTRL_U=15 CTRL_Y=19
 
-# Row 3 is the first buffer line, "<gutter><text><padding><right border>", and
-# test content never contains a run of two spaces, so the first such run ends
-# the text.
-text_line() { $Q capture-pane -p -t t | sed -n '3p' | sed 's/^[^a-zA-Z]*//; s/  .*$//'; }
 status_line() { $Q capture-pane -p -t t | grep -oE 'Nothing to (redo|undo)!' | head -1; }
 file_lines() { $Q capture-pane -p -t t | sed -n '1p' | sed 's/[^0-9]//g'; }
+
+# Wait for the header's line count to be $2 ("=") or to be something else
+# ("!"), for up to $3 seconds (default 10).  Deleting 6000 lines of a 34 MB
+# buffer and undoing it again are cheap, but the redraw behind them is not
+# instant on a loaded machine, and a fixed sleep reads the old count.
+wait_count() { # $1 = "=" or "!", $2 = count, $3 = limit in seconds
+    i=0
+    while [ "$i" -lt $(( ${3:-10} * 20 )) ]; do
+        if [ "$1" = "=" ]; then
+            [ "$(file_lines)" = "$2" ] && return 0
+        else
+            [ "$(file_lines)" != "$2" ] && return 0
+        fi
+        sleep 0.05
+        i=$((i + 1))
+    done
+    return 1
+}
 leading_a() { text_line | grep -o '^a*' | tr -d '\n' | wc -c | tr -d ' '; }
 pane_rss() { ps -o rss= -p "$($Q list-panes -F '#{pane_pid}')" | tr -d ' '; }
 
@@ -114,7 +143,7 @@ fi
 # ---- 4. a buffer larger than the whole budget ---------------------------
 # No snapshot can be kept, so none is built: undo still applies (deltas are
 # cheap) and redo says so, rather than paying for a copy it would throw away.
-start_big 36000 3                      # ~36 MB, past the 32 MB budget
+start_big 36000                        # ~36 MB, past the 32 MB budget
 before=$(pane_rss)
 text aa                                # aaMARKER
 key $CTRL_U
@@ -135,11 +164,12 @@ fi
 # redo state for undoing it cannot be kept: the undo works, redo does not, and
 # the history is then spent.  This is why a buffer cannot grow past the budget
 # with redo history still pending.
-start_big 34000 3                      # ~34 MB
+start_big 34000                        # ~34 MB
 full=$(file_lines)
 key 04                                 # Ctrl+D asks for a range
 $Q send-keys -t t -l "2-6000"; sleep 0.6
 key 0d                                 # Enter
+wait_count "!" "$full"                 # the new count is drawn
 shrunk=$(file_lines)
 if [ "$shrunk" -lt "$full" ]; then
     printf 'ok   over budget: a bulk delete shrinks the buffer (%s -> %s lines)\n' "$full" "$shrunk"
@@ -148,6 +178,7 @@ else
     fails=$((fails + 1))
 fi
 key $CTRL_U
+wait_count "=" "$full"
 check "over budget: the bulk undo restores the buffer" "$full" "$(file_lines)"
 key $CTRL_Y
 check "over budget: no redo state survived the bulk undo" "Nothing to redo!" "$(status_line)"

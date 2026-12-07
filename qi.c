@@ -5,7 +5,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.85 (2026)
+ * Version: 1.1.86 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -37,7 +37,7 @@
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
-#define VERSION "1.1.85"
+#define VERSION "1.1.86"
 /* One spelling for the cut-off-line note; 511 is MAX_LINE_LEN - 1. */
 #define LONG_LINE_NOTE " (long lines: first 511 bytes)"
 
@@ -210,6 +210,13 @@ static void clamp_cursor_x(void) {
 static int line_display_rows(int idx);   /* wrapped-line geometry, defined below */
 static void scroll_view_rows(int n);
 
+/* Display rows from the top of the view to the end of the file. */
+static int rows_to_end(void) {
+    int rows = line_display_rows(scroll_y) - scroll_row;
+    for (int i = scroll_y + 1; i < line_count; i++) rows += line_display_rows(i);
+    return rows;
+}
+
 /* Keep the top of the view inside the file, on a row scroll_y has, and never
  * so far down that the rest of the file could not fill the text area.  The
  * fill test has to count rows: a line taller than the area below the top of
@@ -226,13 +233,8 @@ static void clamp_scroll(void) {
     /* With one row per line the count of lines below already settles this, so
      * the walk only runs near the end of a file, where few lines are left. */
     if (scroll_y > line_count - visible_rows()) {
-        int below = rows - scroll_row;
-        for (int i = scroll_y + 1; i < line_count; i++) below += line_display_rows(i);
-        while (below < visible_rows() && (scroll_y > 0 || scroll_row > 0)) {
+        while (rows_to_end() < visible_rows() && (scroll_y > 0 || scroll_row > 0))
             scroll_view_rows(-1);
-            below = line_display_rows(scroll_y) - scroll_row;
-            for (int i = scroll_y + 1; i < line_count; i++) below += line_display_rows(i);
-        }
     }
 }
 
@@ -2748,7 +2750,7 @@ static void handle_backspace(void) {
             remove_line_at(current_line);
             current_line--; cursor_x = target_len;
             is_modified = 1;
-            if (current_line < scroll_y) scroll_y = current_line;
+            if (current_line < scroll_y) { scroll_y = current_line; scroll_row = 0; }
         }
     }
 }
@@ -3187,11 +3189,13 @@ int main(int argc, char *argv[]) {
                     current_line = match_line;
                     cursor_x    = match_col;
                     int mdl = LINES - 4;
-                    if (current_line < scroll_y)
-                        scroll_y = current_line;
-                    else if (current_line >= scroll_y + mdl)
-                        scroll_y = current_line - mdl + 1;
-                    scroll_row = 0;
+                    /* The view only loses its row when its top line moves:
+                     * a jump inside the current view must not shift it. */
+                    if (current_line < scroll_y) {
+                        scroll_y = current_line; scroll_row = 0;
+                    } else if (current_line >= scroll_y + mdl) {
+                        scroll_y = current_line - mdl + 1; scroll_row = 0;
+                    }
                     if (scroll_y < 0) scroll_y = 0;
                 } else {
                     snprintf(status_msg, sizeof(status_msg), "No matching bracket.");
