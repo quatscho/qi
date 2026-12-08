@@ -299,8 +299,10 @@ row_lacks() { # name, screen row, needle (the action before it has settled)
     fi
 }
 
-# Alt+S is the escape sequence \033s, bound with define_key() at startup.
+# Alt+S is the escape sequence \033s, bound with define_key() at startup; the
+# other Alt keys are the same shape, so alt f sends \033f.
 alt_s() { keys -l "$(printf '\033s')"; }
+alt() { keys -l "$(printf '\033%s' "$1")"; }
 
 # Row 4 of the screen (0-based 3) is the row drawn for the second line when the
 # first line exactly fills the text width. Clicking there must select line 2:
@@ -323,9 +325,9 @@ char 1f                                    # Ctrl+? opens the help window
 check "help window lists Tab completion" 1 "$(screen_has 'Complete paths in prompts')"
 check "help window still shows the FILE section" 1 "$(screen_has 'Open file')"
 # Inside tmux the shifted keys never arrive, so the SELECTION rows that need
-# them say so instead of reading like every terminal sends them. One page down
-# reaches that section.
-keys NPage
+# them say so instead of reading like every terminal sends them. The SEARCH
+# section grew, so it takes two pages to reach that section.
+keys NPage; keys NPage
 check "help offers Alt+V, which needs no shifted key" 1 \
     "$(screen_has 'Select with the arrows')"
 check "help does not promise Shift+arrows inside tmux" 1 \
@@ -708,6 +710,70 @@ says "the marked line copies" "Copied 3 character(s)."
 keys Down
 char 03
 says "the mark ended with the copy" "Copy lines ("
+
+# ---- 24. Find goes backward, matches case and whole words, and repeats ----
+# Alt+F searches backward from the cursor, Alt+C and Alt+W switch matching to
+# case and whole words, and Alt+N runs the last query again.
+start "printf 'needle one\nskip\nneedle three\nskip\n'"
+alt f
+keys -l "needle"; char 0d
+says "a backward find starts at the last match before the cursor" \
+    "Match 2 of 2"
+char 0d                                    # accept it
+alt n                                     # the repeat keeps the direction
+says "a repeat goes on backward" "Match 1 of 2"
+char 1b
+
+start "printf 'alpha\nALPHA\nalpha\n'"
+find_in alpha
+says "find ignores case by default" "Match 1 of 3"
+char 1b
+alt c
+says "Alt+C turns case-sensitive matching on" "Match case on."
+find_in alpha
+says "a case-sensitive find skips the other case" "Match 1 of 2"
+char 1b
+
+start "printf 'cat\nconcatenate\ncat\n'"
+find_in cat
+says "find matches inside a word by default" "Match 1 of 3"
+char 1b
+alt w
+says "Alt+W turns whole-word matching on" "Whole word on."
+find_in cat
+says "a whole-word find skips the word it sits in" "Match 1 of 2"
+char 1b
+
+# Repeat steps to the next match, and wraps after the last one.
+start "printf 'cat\ncat\ncat\n'"
+find_in cat
+says "the first match is the one under the cursor" "Match 1 of 3"
+alt n
+says "Alt+N steps on while the match list is open" "Match 2 of 3"
+alt n
+says "and reaches the third match" "Match 3 of 3"
+alt n
+says "either way it wraps to the first match" "Match 1 of 3"
+char 0d                                    # accept it
+alt n
+says "Alt+N after accepting goes to the next match" "Match 2 of 3"
+char 1b
+
+# Replace walks the same matches, so a whole word stays whole there too.
+start "printf 'cat\nconcatenate\ncat\n'"
+alt w
+char 12                                    # Ctrl+R
+keys -l "cat"; char 0d
+keys -l "dog"; char 0d
+keys -l "a"                                # replace all
+says "whole-word replace asks about both matches" "Replaced 2 occurrence(s)."
+char 13                                    # save
+saved "the whole words were rewritten" "dog" 1
+saved "the word containing a match was left alone" "concatenate" 2
+
+start "printf 'x\n'"
+alt n
+says "a repeat with no earlier find says so" "Nothing to repeat"
 
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2

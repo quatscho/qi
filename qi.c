@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.101 (2026)
+ * Version: 1.1.102 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -36,7 +36,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.101"
+#define VERSION "1.1.102"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -55,6 +55,18 @@
 #endif
 #ifndef KEY_ALT_V
 #define KEY_ALT_V 0x1fc
+#endif
+#ifndef KEY_ALT_C
+#define KEY_ALT_C 0x1fb
+#endif
+#ifndef KEY_ALT_F
+#define KEY_ALT_F 0x1fa
+#endif
+#ifndef KEY_ALT_N
+#define KEY_ALT_N 0x1f9
+#endif
+#ifndef KEY_ALT_W
+#define KEY_ALT_W 0x1f8
 #endif
 
 /* BUTTON5_PRESSED is absent from macOS system ncurses 5.7; fall back to
@@ -1684,21 +1696,40 @@ void draw_screen(void) {
 }
 
 /* ---------- Text Search & Replace ---------- */
-/* Case-insensitive match of `n` bytes at `hay`; strncasecmp() stops at a NUL,
- * so a needle longer than what is left cannot run off the end of the line. */
-static int ci_match(const char *hay, const char *needle, int n) {
-    return strncasecmp(hay, needle, (size_t)n) == 0;
+/* Find options, toggled with Alt+C and Alt+W and kept for the session, and the
+ * last query with the direction it ran in, so Alt+N can repeat it. */
+static int find_case_sensitive = 0;
+static int find_whole_word = 0;
+static char find_query[128] = "";
+static int find_backward = 0;
+
+static int is_word_byte(int c) {
+    return isalnum(c) || c == '_';
 }
 
-/* First place from `hay` on where `needle` (n > 0 bytes) appears. */
-static const char *ci_find(const char *hay, const char *needle, int n) {
-    for (; *hay; hay++)
-        if (ci_match(hay, needle, n)) return hay;
+/* Whether the n-byte needle (n > 0) matches at line+at under the options.
+ * strncmp()/strncasecmp() stop at a NUL, so a needle longer than what is left
+ * cannot run off the end of the line; a whole-word match also needs a non-word
+ * byte, or the line's edge, on both sides. */
+static int find_at(const char *line, int at, const char *needle, int n) {
+    const char *hay = line + at;
+    if (find_case_sensitive ? strncmp(hay, needle, (size_t)n)
+                            : strncasecmp(hay, needle, (size_t)n))
+        return 0;
+    return !find_whole_word ||
+           (!(at > 0 && is_word_byte((unsigned char)line[at - 1])) &&
+            !is_word_byte((unsigned char)hay[n]));
+}
+
+/* First place from line+from on where the needle matches. */
+static const char *find_from(const char *line, int from, const char *needle, int n) {
+    for (int at = from; line[at]; at++)
+        if (find_at(line, at, needle, n)) return line + at;
     return NULL;
 }
 
-/* Collect the case-insensitive hits for query into find_hits, in line then
- * column order - the order the highlighter walks them. */
+/* Collect the hits for query into find_hits, in line then column order - the
+ * order the highlighter walks them. */
 static void collect_find_hits(const char *query) {
     clear_find_hits();
     int qlen = (int)strlen(query);
@@ -1707,8 +1738,9 @@ static void collect_find_hits(const char *query) {
 
     int i = 0;
     for (; i < line_count && find_hit_count < MAX_FIND_HITS; i++) {
-        const char *ptr = lines[i];
-        while ((ptr = ci_find(ptr, query, qlen)) != NULL) {
+        int at = 0;
+        const char *ptr;
+        while ((ptr = find_from(lines[i], at, query, qlen)) != NULL) {
             if (find_hit_count == MAX_FIND_HITS) {
                 find_hits_capped = 1;
                 break;
@@ -1716,7 +1748,7 @@ static void collect_find_hits(const char *query) {
             find_hits[find_hit_count].line = i;
             find_hits[find_hit_count].col = (int)(ptr - lines[i]);
             find_hit_count++;
-            ptr++;
+            at = (int)(ptr - lines[i]) + 1;
         }
     }
 
@@ -1724,23 +1756,41 @@ static void collect_find_hits(const char *query) {
     if (find_hit_count == MAX_FIND_HITS && i < line_count) find_hits_capped = 1;
 }
 
-void find_text(void) {
-    char search_str[128];
-    if (!prompt_input("Find: ", search_str, sizeof(search_str), 0, 0)) return;
+/* The Find prompt, saying which options are on. */
+static const char *find_prompt(int backward) {
+    static char label[32];
+    snprintf(label, sizeof(label), "Find%s%s%s: ", backward ? " backward" : "",
+             find_case_sensitive ? " [Aa]" : "", find_whole_word ? " [W]" : "");
+    return label;
+}
 
-    collect_find_hits(search_str);
+/* Walk the matches for query. A fresh search starts at the match under the
+ * cursor, or the first after it, and a backward one takes the last match before
+ * it; a repeat steps past the match under the cursor. Either way it wraps. */
+static void find_step(const char *query, int backward, int repeat) {
+    collect_find_hits(query);
     if (find_hit_count == 0) {
-        snprintf(status_msg, sizeof(status_msg), "No matches found for '%s'.", search_str);
+        snprintf(status_msg, sizeof(status_msg), "No matches found for '%s'.", query);
         return;
     }
 
-    int idx = 0;
-    for (int k = 0; k < find_hit_count; k++) {
-        if (find_hits[k].line > current_line ||
-           (find_hits[k].line == current_line && find_hits[k].col >= cursor_x)) {
-            idx = k;
-            break;
+    int idx = -1;
+    if (backward) {
+        for (int k = 0; k < find_hit_count; k++)
+            if (find_hits[k].line < current_line ||
+               (find_hits[k].line == current_line && find_hits[k].col < cursor_x))
+                idx = k;
+        if (idx < 0) idx = find_hit_count - 1;
+    } else {
+        int from = cursor_x + (repeat ? (int)strlen(query) : 0);
+        for (int k = 0; k < find_hit_count; k++) {
+            if (find_hits[k].line > current_line ||
+               (find_hits[k].line == current_line && find_hits[k].col >= from)) {
+                idx = k;
+                break;
+            }
         }
+        if (idx < 0) idx = 0;
     }
 
     while (1) {
@@ -1767,12 +1817,42 @@ void find_text(void) {
             clear_find_hits();
             status_msg[0] = '\0';
             break;
-        } else if (ch == KEY_RIGHT || ch == KEY_DOWN) {
+        } else if (ch == KEY_RIGHT || ch == KEY_DOWN || ch == KEY_ALT_N) {
+            /* Alt+N is the repeat key, so it steps on here too. */
             idx = (idx + 1) % find_hit_count;
         } else if (ch == KEY_LEFT || ch == KEY_UP) {
             idx = (idx - 1 + find_hit_count) % find_hit_count;
         }
     }
+}
+
+void find_text(int backward) {
+    char search_str[128];
+    if (!prompt_input(find_prompt(backward), search_str, sizeof(search_str), 0, 0)) return;
+    snprintf(find_query, sizeof(find_query), "%s", search_str);
+    find_backward = backward;
+    find_step(find_query, backward, 0);
+}
+
+/* Alt+N: the last search again, from where the cursor is. */
+void repeat_find(void) {
+    if (find_query[0] == '\0') {
+        snprintf(status_msg, sizeof(status_msg), "Nothing to repeat: no earlier find.");
+        return;
+    }
+    find_step(find_query, find_backward, 1);
+}
+
+void toggle_find_case(void) {
+    find_case_sensitive = !find_case_sensitive;
+    snprintf(status_msg, sizeof(status_msg), "Match case %s.",
+             find_case_sensitive ? "on" : "off");
+}
+
+void toggle_find_word(void) {
+    find_whole_word = !find_whole_word;
+    snprintf(status_msg, sizeof(status_msg), "Whole word %s.",
+             find_whole_word ? "on" : "off");
 }
 
 void replace_text(void) {
@@ -1781,7 +1861,7 @@ void replace_text(void) {
         return;
     }
     char search_str[128], replace_str[128];
-    if (!prompt_input("Find: ", search_str, sizeof(search_str), 0, 0)) return;
+    if (!prompt_input(find_prompt(0), search_str, sizeof(search_str), 0, 0)) return;
     if (!prompt_input("Replace with: ", replace_str, sizeof(replace_str), 0, 0)) return;
 
     int replacements = 0;
@@ -1806,8 +1886,11 @@ void replace_text(void) {
         /* Count the matches first: each can grow the line, so the result is
          * sized for the longest it can be. */
         int hits = 0;
-        for (const char *p = lines[i]; (p = ci_find(p, search_str, search_len)) != NULL; p++)
+        const char *p = lines[i];
+        while ((p = find_from(lines[i], (int)(p - lines[i]), search_str, search_len)) != NULL) {
             hits++;
+            p++;
+        }
         if (hits == 0) continue;
 
         int growth = replace_len > search_len ? replace_len - search_len : 0;
@@ -1818,7 +1901,7 @@ void replace_text(void) {
 
         while (orig_idx < ll) {
             if (orig_idx + search_len <= ll &&
-                ci_match(lines[i] + orig_idx, search_str, search_len)) {
+                find_at(lines[i], orig_idx, search_str, search_len)) {
 
                 int do_replace = 0;
 
@@ -2732,6 +2815,10 @@ void show_help_window(void) {
         { "",              "",                            0 },
         { "SEARCH",        NULL,                         1 },
         { "Ctrl+F",        "Find text",                  0 },
+        { "Alt/Opt+F",     "Find backward",              0 },
+        { "Alt/Opt+N",     "Find again",                 0 },
+        { "Alt/Opt+C",     "Match case on/off",          0 },
+        { "Alt/Opt+W",     "Whole word on/off",          0 },
         { "Ctrl+R",        "Find & Replace",             0 },
         { "Ctrl+G",        "Go to line",                 0 },
         { "",              "",                            0 },
@@ -3343,6 +3430,10 @@ int main(int argc, char *argv[]) {
     define_key("\033s", KEY_ALT_S);
     define_key("\033g", KEY_ALT_G);
     define_key("\033v", KEY_ALT_V);
+    define_key("\033c", KEY_ALT_C);
+    define_key("\033f", KEY_ALT_F);
+    define_key("\033n", KEY_ALT_N);
+    define_key("\033w", KEY_ALT_W);
 
     printf("\033[?2004h");
     fflush(stdout);
@@ -3443,6 +3534,30 @@ int main(int argc, char *argv[]) {
             if (next1 == 'v' || next1 == 'V') {
                 nodelay(stdscr, FALSE);
                 toggle_selection_mark();
+                continue;
+            }
+
+            if (next1 == 'f' || next1 == 'F') {
+                nodelay(stdscr, FALSE);
+                find_text(1);
+                continue;
+            }
+
+            if (next1 == 'n' || next1 == 'N') {
+                nodelay(stdscr, FALSE);
+                repeat_find();
+                continue;
+            }
+
+            if (next1 == 'c' || next1 == 'C') {
+                nodelay(stdscr, FALSE);
+                toggle_find_case();
+                continue;
+            }
+
+            if (next1 == 'w' || next1 == 'W') {
+                nodelay(stdscr, FALSE);
+                toggle_find_word();
                 continue;
             }
 
@@ -3595,7 +3710,11 @@ int main(int argc, char *argv[]) {
                 snprintf(status_msg, sizeof(status_msg), "Line duplicated.");
             }
         }
-        else if (ch == CTRL_KEY('f')) find_text();
+        else if (ch == CTRL_KEY('f')) find_text(0);
+        else if (ch == KEY_ALT_F) find_text(1);
+        else if (ch == KEY_ALT_N) repeat_find();
+        else if (ch == KEY_ALT_C) toggle_find_case();
+        else if (ch == KEY_ALT_W) toggle_find_word();
         else if (ch == CTRL_KEY('?')) show_help_window();
         else if (ch == 28)                show_command_window("");   /* Ctrl+\ */
         else if (ch == KEY_ALT_G)         show_command_window("git ");
