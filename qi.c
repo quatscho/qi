@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.97 (2026)
+ * Version: 1.1.98 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -36,7 +36,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.97"
+#define VERSION "1.1.98"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -211,6 +211,13 @@ static int visible_rows(void) {
 static void clamp_cursor_x(void) {
     int len = (int)strlen(lines[current_line]);
     if (cursor_x > len) cursor_x = len;
+}
+
+/* MAX_LINE_LEN caps how far an edit may grow a line. A line already at or past
+ * it - loaded that way, or built by replace_text() - still takes edits, so the
+ * cap only refuses a growth that starts below it. */
+static int growth_capped(int len, int grow) {
+    return len < MAX_LINE_LEN && len + grow >= MAX_LINE_LEN;
 }
 
 static int line_display_rows(int idx);   /* wrapped-line geometry, defined below */
@@ -2036,7 +2043,7 @@ static int paste_inline(void) {
     int ins_len = (int)strlen(clipboard_line) - 1; /* exclude trailing \n */
     if (ins_len <= 0) return 0;
     int cur_len = (int)strlen(lines[current_line]);
-    if (cur_len + ins_len >= MAX_LINE_LEN) {
+    if (growth_capped(cur_len, ins_len)) {
         snprintf(status_msg, sizeof(status_msg), "Paste would exceed line length limit.");
         return 1; /* handled — don't fall through */
     }
@@ -2926,7 +2933,7 @@ static void handle_utf8_char(int lead_byte, int paste_batch_active) {
     nodelay(stdscr, FALSE);
 
     int len = (int)strlen(lines[current_line]);
-    if (len + seq_len >= MAX_LINE_LEN) {
+    if (growth_capped(len, seq_len)) {
         snprintf(status_msg, sizeof(status_msg), "Line too long.");
         return;
     }
@@ -2944,7 +2951,7 @@ static void handle_utf8_char(int lead_byte, int paste_batch_active) {
         else if ((ob & 0xF0) == 0xE0) old_len = 3;
         else if ((ob & 0xE0) == 0xC0) old_len = 2;
         int delta = seq_len - old_len;
-        if (len + delta >= MAX_LINE_LEN) {
+        if (growth_capped(len, delta)) {
             snprintf(status_msg, sizeof(status_msg), "Line too long.");
             return;
         }

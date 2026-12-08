@@ -454,6 +454,25 @@ char 01                                    # Ctrl+A, start of line
 $Q send-keys -t t -N 2 Right; sleep 0.5
 says "and counts a wide character as two columns" "Ln: 2 Col: 5 |"
 
+# ---- 21. A line loaded past MAX_LINE_LEN still takes typing ------------
+# The 512-byte cap refused every non-ASCII insertion on such a line, so it took
+# "X" and not "é"; the cap now only stops a line growing past it from below.
+capfix='BEGIN { for (i = 0; i < n; i++) s = s "a"; print s; for (i = 2; i <= 19; i++) print "line " i }'
+start "awk -v n=600 '$capfix'" 1.6 "$UTF8"
+char 05                                    # Ctrl+E, end of line
+$Q send-keys -t t -l "é"; sleep 0.5
+char 13                                    # Ctrl+S
+check "a line past the cap takes a typed wide character" 602 \
+    "$(sed -n 1p "$TMP/buf.txt" | tr -d '\012' | wc -c | tr -d ' ')"
+
+start "awk -v n=511 '$capfix'" 1.6 "$UTF8"
+char 05
+$Q send-keys -t t -l "é"; sleep 0.5
+says "and one under the cap still refuses to grow past it" "Line too long."
+char 13
+check "leaving that line as it was" 511 \
+    "$(sed -n 1p "$TMP/buf.txt" | tr -d '\012' | wc -c | tr -d ' ')"
+
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
     exit 1
