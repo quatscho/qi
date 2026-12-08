@@ -100,15 +100,15 @@ find_in() { char 06; keys -l "$1"; char 0d; }
 drawn() { [ -n "$(status | tr -d ' ')" ]; }
 
 # (fixtures below use 19 lines, so the gutter stays 2 digits wide)
-launch() { # $1 = extra environment, $2 = flags for qi
+launch() { # $1 = extra environment, $2 = flags for qi, $3 = TERM for the editor
     $Q new-session -d -s t -x 120 -y 29 \
-        "cd $TMP && ${1:-} TERM=xterm-256color $QI ${2:+$2 }buf.txt"
+        "cd $TMP && ${1:-} TERM=${3:-xterm-256color} $QI ${2:+$2 }buf.txt"
     await 15 drawn || guard "could not start $QI"
     settle
 }
 
 # Fresh buffer from the shell command in $1, with $2 as extra environment.
-start() { stop; sh -c "$1" > "$TMP/buf.txt"; launch "${2:-}"; }
+start() { stop; sh -c "$1" > "$TMP/buf.txt"; launch "${2:-}" "" "${3:-}"; }
 
 # Kill first: qi saves a modified buffer when its pane goes, and that write
 # would land on the fixture written next. Wait for the session to go.
@@ -322,6 +322,16 @@ start "printf 'x\n'"
 char 1f                                    # Ctrl+? opens the help window
 check "help window lists Tab completion" 1 "$(screen_has 'Complete paths in prompts')"
 check "help window still shows the FILE section" 1 "$(screen_has 'Open file')"
+# Inside tmux the shifted keys never arrive, so the SELECTION rows that need
+# them say so instead of reading like every terminal sends them. One page down
+# reaches that section.
+keys NPage
+check "help offers Alt+V, which needs no shifted key" 1 \
+    "$(screen_has 'Select with the arrows')"
+check "help does not promise Shift+arrows inside tmux" 1 \
+    "$(screen_has 'Select (not in tmux)')"
+check "help qualifies the shifted line-end keys" 1 \
+    "$(screen_has 'Line start (not in tmux)')"
 
 # ---- 10. Tab completes paths in the Open prompt ---------------------
 # capture-pane drops the empty last row, so the prompt is row 28 and the
@@ -666,6 +676,38 @@ keys Right                                 # a plain move is not an extension
 char 03
 says "a plain arrow drops the selection" "Copy lines ("
 char 1b; char 1b
+
+# tmux binds Shift+Left/Right to its own windows and hands the editor a TERM
+# (screen-256color) that reports no shifted arrows at all, so the tmux way in
+# is Alt+V: it marks the cursor and the plain motions select from there.
+alt_v=$(printf '\033v')
+start "printf 'one\ntwo\nthree\n'" "" screen-256color
+keys -l "$alt_v"
+says "Alt+V marks the cursor under tmux's own TERM" "Select with the arrows"
+keys Down; keys Down                       # plain moves, not extensions
+char 03
+says "the marked range copies without a shifted key" "Copied 6 character(s)."
+char 02; char 05; char 10; char 13          # last line, end of it, paste, save
+saved "and the marked lines paste back as lines" "two" 4
+
+start "printf 'hello world\nsecond\n'" "" screen-256color
+keys -l "$alt_v"; keys Right; keys Right
+char 0b                                    # Ctrl+K cuts what Right selected
+says "Ctrl+K cuts a marked selection" "Cut 2 character(s)."
+keys -l "$alt_v"; keys -l "$alt_v"          # a second Alt+V closes the mark
+says "Alt+V closes the mark again" "Selection closed."
+char 13
+saved "the cut left the rest of the line" "llo world"
+
+# Taking the range ends the mark too: the next arrow has to move, not select
+# again from the anchor the copy left behind.
+start "printf 'one\ntwo\nthree\n'" "" screen-256color
+keys -l "$alt_v"; keys Down
+char 03
+says "the marked line copies" "Copied 3 character(s)."
+keys Down
+char 03
+says "the mark ended with the copy" "Copy lines ("
 
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2

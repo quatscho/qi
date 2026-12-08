@@ -125,6 +125,29 @@ wait_count() { # $1 = "=" or "!", $2 = count, $3 = limit in seconds
     return 1
 }
 leading_a() { text_line | grep -o '^a*' | tr -d '\n' | wc -c | tr -d ' '; }
+
+# Wait until the visible line reads $1, for up to $2 seconds (default 10): the
+# redraw behind a key is not instant on a loaded machine, and a fixed read
+# catches the line from before it.
+text_is() {
+    i=0
+    while [ "$i" -lt $(( ${2:-10} * 40 )) ]; do
+        [ "$(text_line)" = "$1" ] && return 0
+        sleep 0.025
+        i=$((i + 1))
+    done
+    return 1
+}
+
+# check(), for a line that has to arrive rather than already be there.
+text_check() { # name, expected
+    if text_is "$2"; then
+        printf 'ok   %s\n' "$1"
+    else
+        printf 'FAIL %s\n       expected: %s\n       actual:   %s\n' "$1" "$2" "$(text_line)"
+        fails=$((fails + 1))
+    fi
+}
 pane_rss() { ps -o rss= -p "$($Q list-panes -t t -F '#{pane_pid}')" | tr -d ' '; }
 
 check() { # name, expected, actual
@@ -143,20 +166,20 @@ text abc               # oneabc
 key $CTRL_U            # undo -> oneab
 key $CTRL_Y            # redo -> oneabc
 key $CTRL_U            # undo -> oneab, not a mangled line
-check "undo after redo restores the replaced state" "oneab" "$(text_line)"
+text_check "undo after redo restores the replaced state" "oneab"
 text X                 # oneabX, a new edit
 key $CTRL_Y            # must be refused, not replay a pre-edit snapshot
 check "redo refused after a new edit" "Nothing to redo!" "$(status_line)"
-check "new edit kept its text" "oneabX" "$(text_line)"
+text_check "new edit kept its text" "oneabX"
 
 # ---- 2. multi-step history still walks both ways ------------------------
 start one
 key $CTRL_E
 text abc               # oneabc
 key $CTRL_U; key $CTRL_U; key $CTRL_U
-check "repeated undo walks back" "one" "$(text_line)"
+text_check "repeated undo walks back" "one"
 key $CTRL_Y; key $CTRL_Y; key $CTRL_Y
-check "repeated redo walks forward" "oneabc" "$(text_line)"
+text_check "repeated redo walks forward" "oneabc"
 
 # ---- 3. the byte budget drops far history on a large buffer ------------
 # Five character edits are cheap, so all five must still undo; it is the far
@@ -164,9 +187,14 @@ check "repeated redo walks forward" "oneabc" "$(text_line)"
 start_big 8000                         # ~8 MB, so ~4 snapshots fill 32 MB
 text aaaaa                             # aaaaaMARKER
 key $CTRL_U; key $CTRL_U; key $CTRL_U; key $CTRL_U; key $CTRL_U
-check "large buffer: every edit still undoes" "MARKER" "$(text_line)"
+text_check "large buffer: every edit still undoes" "MARKER"
 key $CTRL_Y; key $CTRL_Y; key $CTRL_Y; key $CTRL_Y; key $CTRL_Y; key $CTRL_Y
-n=$(leading_a)
+n=0; i=0
+while [ "$i" -lt 400 ]; do
+    n=$(leading_a)
+    [ "$n" -ge 1 ] && [ "$n" -le 4 ] && break
+    sleep 0.025; i=$((i + 1))
+done
 if [ "$n" -ge 1 ] && [ "$n" -le 4 ]; then
     printf 'ok   large buffer: redo stops at the byte budget (%s of 5 restored)\n' "$n"
 else
@@ -181,11 +209,11 @@ start_big 36000                        # ~36 MB, past the 32 MB budget
 before=$(pane_rss)
 text aa                                # aaMARKER
 key $CTRL_U
-check "over budget: the undo still applies" "aMARKER" "$(text_line)"
+text_check "over budget: the undo still applies" "aMARKER"
 key $CTRL_Y
 status_says "over budget: redo names the budget it cannot keep" \
     "Nothing to redo: this buffer is over the 32 MB budget."
-check "over budget: redo leaves the line alone" "aMARKER" "$(text_line)"
+text_check "over budget: redo leaves the line alone" "aMARKER"
 grew=$(( $(pane_rss) - before ))
 if [ "$grew" -lt 20000 ]; then
     printf 'ok   over budget: no snapshot is built (RSS +%s KB)\n' "$grew"
@@ -226,12 +254,14 @@ check "over budget: the history is spent" "Nothing to undo!" "$(status_line)"
 # ~6 MB holds about five snapshots under the 32 MB budget, so the sixth undo
 # has to drop the oldest one.  The note is drawn on the frame that undo
 # produces and is gone again with the next key, so the check waits for that
-# frame instead of sleeping and hoping it was quick enough.
+# frame instead of sleeping and hoping it was quick enough.  More undos are
+# asked for than the drop needs: a keystroke lost on a loaded machine costs
+# history, not the check.
 start_big 6000                         # ~6 MB
 text aaaaaaaa                          # eight edits to undo
 seen=0
 i=0
-while [ "$i" -lt 8 ]; do
+while [ "$i" -lt 12 ]; do
     before=$($Q capture-pane -p -t t)
     $Q send-keys -t t -H "$CTRL_U"
     j=0; now=$before

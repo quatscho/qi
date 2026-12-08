@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.100 (2026)
+ * Version: 1.1.101 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -36,7 +36,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.100"
+#define VERSION "1.1.101"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -52,6 +52,9 @@
 #endif
 #ifndef KEY_ALT_G
 #define KEY_ALT_G 0x1fd
+#endif
+#ifndef KEY_ALT_V
+#define KEY_ALT_V 0x1fc
 #endif
 
 /* BUTTON5_PRESSED is absent from macOS system ncurses 5.7; fall back to
@@ -138,6 +141,9 @@ static int sel_anchor_col  = -1;
 /* A handled key that did not extend the selection drops it, just before the
  * next frame, so no keystroke ever leaves a stale highlight behind. */
 static int sel_drop = 0;
+/* Alt+V opens a selection the plain motions extend, for the terminals where
+ * the shifted keys never arrive (see the Selection notes in AGENTS.md). */
+static int sel_mark = 0;
 
 /* Search highlighting: the hits from the last Ctrl+F or Ctrl+R, so the buffer
  * shows them while stepping through. Every hit is find_hit_len bytes long (the
@@ -2012,9 +2018,11 @@ static void process_line_ranges_interactive(int is_cut_mode) {
 
 /* ---------- Selection-based Copy / Cut / Paste ---------- */
 
-/* Drop the selection, anchor and all. */
+/* Drop the selection, anchor and mark: a range that is copied, cut or
+ * abandoned is not a mark the next arrow should still be extending. */
 static void clear_selection(void) {
     sel_active      = 0;
+    sel_mark        = 0;
     sel_anchor_line = -1;
     sel_anchor_col  = -1;
 }
@@ -2069,6 +2077,23 @@ static void selection_move(int key) {
     sel_active = (a_line != c_line || a_col != c_col);
     scroll_into_view();
     sel_drop = 0;
+}
+
+/* Alt+V: mark the cursor as the anchor of a selection the plain motions
+ * extend, so a keyboard selection needs no shifted key. */
+static void toggle_selection_mark(void) {
+    if (sel_mark) {
+        clear_selection();
+        snprintf(status_msg, sizeof(status_msg), "Selection closed.");
+        return;
+    }
+    sel_mark         = 1;
+    sel_active       = 0;
+    sel_anchor_line  = current_line;
+    sel_anchor_col   = cursor_x;
+    sel_drop         = 0;
+    snprintf(status_msg, sizeof(status_msg),
+             "Select with the arrows; Alt+V or Esc ends it.");
 }
 
 /* Copy the selection into clipboard_line: one line for a selection inside one
@@ -2727,8 +2752,10 @@ void show_help_window(void) {
         { "Shift+Tab",     "Dedent",                     0 },
         { "",              "",                            0 },
         { "SELECTION",     NULL,                         1 },
-        { "Shift+arrows",  "Select text",                0 },
-        { "Shift+Home/End","Select to the line ends",    0 },
+        { "Alt/Opt+V",     "Select with the arrows",     0 },
+        { "Shift+arrows",  "Select (not in tmux)",       0 },
+        { "Shift+Home",    "Line start (not in tmux)",   0 },
+        { "Shift+End",     "Line end (not in tmux)",     0 },
         { "",              "",                            0 },
         { "NAVIGATION",    NULL,                         1 },
         { "Ctrl+T",        "Top of file",                0 },
@@ -3132,6 +3159,13 @@ static void handle_printable_char(int ch, int paste_batch_active) {
 
 /* Keys the command dispatch does not claim: movement, editing, text entry. */
 static void handle_input_key(int ch, int paste_batch_active) {
+    /* With a mark open, every plain motion drags the selection along. */
+    if (sel_mark && (ch == KEY_UP || ch == KEY_DOWN || ch == KEY_LEFT
+                     || ch == KEY_RIGHT || ch == KEY_HOME || ch == KEY_END)) {
+        selection_move(ch);
+        return;
+    }
+
     /* Shift with an arrow, Home or End extends the selection instead of
      * moving the cursor on its own. ncurses hands these over as the shifted
      * key codes: KEY_SLEFT/SRIGHT for the arrows, KEY_SR/SF for up and down,
@@ -3308,6 +3342,7 @@ int main(int argc, char *argv[]) {
     /* Bind terminal escape sequences for ALT/OPT combos */
     define_key("\033s", KEY_ALT_S);
     define_key("\033g", KEY_ALT_G);
+    define_key("\033v", KEY_ALT_V);
 
     printf("\033[?2004h");
     fflush(stdout);
@@ -3402,6 +3437,12 @@ int main(int argc, char *argv[]) {
             if (next1 == 's' || next1 == 'S') {
                 nodelay(stdscr, FALSE);
                 save_as_file();
+                continue;
+            }
+
+            if (next1 == 'v' || next1 == 'V') {
+                nodelay(stdscr, FALSE);
+                toggle_selection_mark();
                 continue;
             }
 
@@ -3515,6 +3556,7 @@ int main(int argc, char *argv[]) {
         else if (ch == CTRL_KEY('o')) interactive_open();
         else if (ch == CTRL_KEY('s')) save_file();
         else if (ch == KEY_ALT_S) save_as_file();
+        else if (ch == KEY_ALT_V) toggle_selection_mark();
         else if (ch == CTRL_KEY('w')) {
             if (read_only_mode) {
                 snprintf(status_msg, sizeof(status_msg), "File is Read-Only! Cannot modify.");
