@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.104 (2026)
+ * Version: 1.1.105 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -34,13 +34,17 @@
  * .bak names built from them. Long enough for PATH_MAX everywhere, so a path
  * is never cut into a different file's name. */
 #define QI_PATH_MAX 4096
+/* A status message can name two paths at once ("Saved to 'A' (backup created:
+ * 'A.bak')"), so its buffer holds both whole paths and the words around them.
+ * The status row cuts what it draws; the message itself is never cut. */
+#define QI_STATUS_MAX (2 * QI_PATH_MAX + 64)
 #define CTRL_KEY(k) ((k) & 0x1f)
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.104"
+#define VERSION "1.1.105"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -123,10 +127,10 @@ static int scroll_row = 0;
 static int wrap_long_lines = 1;
 static int scroll_x = 0;
 char current_filename[QI_PATH_MAX] = "untitled.txt";
-char status_msg[1024] = "";
+char status_msg[QI_STATUS_MAX] = "";
 /* What the status row showed last and when that text first appeared: a message
  * holds the row for STATUS_MSG_TTL_MS and then hands it back (draw_screen()). */
-static char status_msg_shown[1024] = "";
+static char status_msg_shown[QI_STATUS_MAX] = "";
 static double status_msg_at = 0.0;
 int is_modified = 0;
 int mod_count = 0;
