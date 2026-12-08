@@ -522,3 +522,5 @@
 ## v1.1.104
 - Commit `84fc1b0`: 1.1.104: let F6 turn the wrap off and scroll long lines sideways
 
+## v1.1.105
+- Commit `bd40213`: 1.1.105: size the status message for two whole paths
