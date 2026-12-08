@@ -142,6 +142,7 @@ click() { # $1 = 1-based screen row, $2 = 1-based column
     $Q send-keys -t t -l "$(printf '\033[<0;%d;%dm' "$2" "$1")"; sleep 0.5
 }
 cursor_row() { $Q display -p -t t '#{cursor_y}'; }
+cursor_col() { $Q display -p -t t '#{cursor_x}'; }
 screen_has() { $Q capture-pane -p -t t | grep -c "$1" | tr -d ' '; }
 row() { $Q capture-pane -p -t t | sed -n "$1p"; }
 row_has() { # name, screen row, needle
@@ -423,6 +424,22 @@ $Q send-keys -t t -l "X"; sleep 0.4
 char 13                                    # Ctrl+S
 check "-t trims trailing spaces on request" "Xkeep these" "$(saved_line)"
 check "and trims a trailing tab as well" "a" "$(sed -n 2p "$TMP/buf.txt")"
+
+# ---- 19. A tab is measured and drawn at the same width -----------------
+# The terminal used to decide where a tab ended while the geometry counted it
+# as one column, so the cursor, clicks and the wrap marker drifted by the tab's
+# width. A tab now runs to the next stop counted from the left of the text
+# area, and the renderer draws the spaces it counted instead of the tab byte.
+tabfix='BEGIN { print "\tabc"; s = ""; for (i = 0; i < 112; i++) s = s "x"; print s "\tz"; for (i = 3; i <= 19; i++) print "line " i }'
+start "awk '$tabfix'"
+row_has "a tab is drawn as the spaces it stands for" 3 "        abc"
+$Q send-keys -t t Right; sleep 0.4
+check "and the cursor sits where the tab ends" 13 "$(cursor_col)"
+click 3 16                                 # the 'c' of "\tabc"
+check "a click on a tab-indented line lands on the glyph under it" 15 "$(cursor_col)"
+check "a tab that would cross the wrap column starts the next row" 1 \
+    "$(row 4 | sed 's/ *$//' | grep -c '>$')"
+row_has "and is drawn at the full stop there" 5 "        z"
 
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2

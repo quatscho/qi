@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.95 (2026)
+ * Version: 1.1.96 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -36,7 +36,8 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.95"
+#define VERSION "1.1.96"
+#define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
  * without a KEY_ macro; the _2 pair is kLFT3/kRIT3 (Alt+arrows). */
@@ -362,11 +363,25 @@ static int glyph_at(const char *s, int len, int j, int *clen) {
     return (w < 1) ? 1 : w;   /* a control byte still takes a cell */
 }
 
-/* Cell where a glyph of width `cw` starts, moving to the next row when it does
- * not fit the rest of this one. */
-static int start_cell(int *row, int cell, int cw, int w) {
-    if (cell + cw > w) { (*row)++; return 0; }
-    return cell;
+/* Columns a tab covers when it starts at `cell`. The geometry and the renderer
+ * both measure it here, so the two cannot disagree about where it ends. */
+static int tab_cells(int cell) {
+    return TAB_STOP - (cell % TAB_STOP);
+}
+
+/* Advance past the glyph at s[j]: its width in columns, moving to the next row
+ * when it does not fit the rest of this one, and its byte length in `clen`. A
+ * tab runs to the next tab stop, so its width depends on the column it starts
+ * at; one pushed onto the next row starts at column 0 and is a full stop wide. */
+static int take_glyph(const char *s, int len, int j, int *row, int *cell, int w, int *clen) {
+    int cw = glyph_at(s, len, j, clen);
+    if (s[j] == '\t') cw = tab_cells(*cell);
+    if (*cell + cw > w) {
+        (*row)++;
+        *cell = 0;
+        if (s[j] == '\t') cw = tab_cells(0);
+    }
+    return cw;
 }
 
 static int line_display_rows(int idx) {
@@ -375,8 +390,8 @@ static int line_display_rows(int idx) {
     int j = 0, row = 0, cell = 0;
     if (w < 1) w = 1;
     while (j < len) {
-        int clen, cw = glyph_at(s, len, j, &clen);
-        cell = start_cell(&row, cell, cw, w) + cw;
+        int clen;
+        cell += take_glyph(s, len, j, &row, &cell, w, &clen);
         j += clen;
     }
     return row + 1;
@@ -389,15 +404,15 @@ static void display_pos(int idx, int col, int *row, int *dcol) {
     int j = 0, r = 0, cell = 0;
     if (w < 1) w = 1;
     for (; j < col && j < len; ) {
-        int clen, cw = glyph_at(s, len, j, &clen);
-        cell = start_cell(&r, cell, cw, w) + cw;
+        int clen, cw = take_glyph(s, len, j, &r, &cell, w, &clen);
+        cell += cw;
         if (cell == w) { r++; cell = 0; }   /* a full row ends here */
         j += clen;
     }
     /* The glyph at `col` starts where it fits, not where it would begin. */
     if (j < len) {
-        int clen, cw = glyph_at(s, len, j, &clen);
-        cell = start_cell(&r, cell, cw, w);
+        int clen;
+        take_glyph(s, len, j, &r, &cell, w, &clen);
     }
     if (row)  *row  = r;
     if (dcol) *dcol = cell;
@@ -411,11 +426,10 @@ static int byte_at_display(int idx, int row, int dcol) {
     int j = 0, r = 0, cell = 0;
     if (w < 1) w = 1;
     while (j < len) {
-        int clen, cw = glyph_at(s, len, j, &clen);
-        cell = start_cell(&r, cell, cw, w);
+        int clen, cw = take_glyph(s, len, j, &r, &cell, w, &clen);
         if (r > row) break;
         if (r == row && cell + cw > dcol) return j;
-        cell += cw;   /* a full row moves the next glyph on, in start_cell() */
+        cell += cw;   /* a full row is caught by take_glyph() on the next one */
         j += clen;
     }
     return j;
@@ -1396,6 +1410,16 @@ static double mono_ms(void) {
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
 }
 
+/* Draw the glyph at s[j]; a tab becomes the spaces it stands for, so the
+ * screen advances by what the geometry counted, not by terminal tab stops. */
+static void draw_glyph(const char *s, int j, int clen, int cw) {
+    if (s[j] == '\t') {
+        for (int k = 0; k < cw; k++) printw(" ");
+    } else {
+        for (int b = 0; b < clen; b++) printw("%c", s[j + b]);
+    }
+}
+
 void draw_screen(void) {
     update_bracket_match();
 
@@ -1462,6 +1486,8 @@ void draw_screen(void) {
         int j = start_byte;
         while (j < len) {
             int clen, cw = glyph_at(line, len, j, &clen);
+            /* Measure a tab from the column it starts at, as take_glyph() does. */
+            if (line[j] == '\t') cw = tab_cells(current_phys_col - gutter_width);
 
             /* Wrap before a glyph that would not fit the rest of the row, so
              * the marker column stays empty for the '>' and no glyph is split. */
@@ -1474,6 +1500,7 @@ void draw_screen(void) {
                     move(current_phys_row, current_phys_col);
                     clrtoeol();
                 } else break;
+                if (line[j] == '\t') cw = tab_cells(0);   /* a full stop, new row */
             }
 
             int is_bracket_cursor = (file_line_index == current_line && j == cursor_x && match_line >= 0);
@@ -1481,7 +1508,7 @@ void draw_screen(void) {
 
             if (is_bracket_cursor || is_bracket_match) {
                 attron(COLOR_PAIR(PAIR_MATCH) | A_BOLD);
-                for (int b = 0; b < clen; b++) printw("%c", line[j + b]);
+                draw_glyph(line, j, clen, cw);
                 attroff(COLOR_PAIR(PAIR_MATCH) | A_BOLD);
                 current_phys_col += cw;
                 j += clen;
@@ -1493,7 +1520,7 @@ void draw_screen(void) {
                           && j >= sel_start_col && j < sel_end_col);
             if (in_sel) {
                 attron(COLOR_PAIR(PAIR_SELECT));
-                for (int b = 0; b < clen; b++) printw("%c", line[j + b]);
+                draw_glyph(line, j, clen, cw);
                 attroff(COLOR_PAIR(PAIR_SELECT));
                 current_phys_col += cw;
                 j += clen;
@@ -1510,7 +1537,7 @@ void draw_screen(void) {
                 int fpair = cur ? PAIR_FIND_CUR : PAIR_FIND;
                 attron(COLOR_PAIR(fpair));
                 if (cur) attron(A_BOLD);
-                for (int b = 0; b < clen; b++) printw("%c", line[j + b]);
+                draw_glyph(line, j, clen, cw);
                 if (cur) attroff(A_BOLD);
                 attroff(COLOR_PAIR(fpair));
                 current_phys_col += cw;
@@ -1529,7 +1556,7 @@ void draw_screen(void) {
             if (is_current) attron(A_BOLD);
             if (pair) attron(COLOR_PAIR(pair));
 
-            for (int b = 0; b < clen; b++) printw("%c", line[j + b]);
+            draw_glyph(line, j, clen, cw);
 
             if (pair) attroff(COLOR_PAIR(pair));
             if (is_current) attroff(A_BOLD);
