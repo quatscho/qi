@@ -620,6 +620,53 @@ kill -HUP "$(editor_pid)"
 exits "SIGHUP ends the editor too"
 saved "and saves the buffer" "Xone"
 
+# ---- 23. The keyboard selects text for the clipboard too ---------------
+# Shift with an arrow, Home or End extends a selection from where the cursor
+# was, and Ctrl+C and Ctrl+K take it, exactly as a double- or triple-click's
+# range does: a range inside one line pastes inline, one spanning lines pastes
+# as lines.
+sh_right=$(printf '\033[1;2C'); sh_left=$(printf '\033[1;2D')
+sh_down=$(printf '\033[1;2B')
+start "printf 'hello world\nsecond\n'"
+i=0; while [ "$i" -lt 5 ]; do keys -l "$sh_right"; i=$((i + 1)); done
+char 03                                    # Ctrl+C copies the selection
+says "Shift+Right selects and Ctrl+C copies it" "Copied 5 character(s)."
+char 05                                    # Ctrl+E, end of line
+char 10                                    # Ctrl+P, paste inline
+char 13                                    # Ctrl+S
+saved "the copied text pastes back inline" "hello worldhello"
+
+start "printf 'one\ntwo\nthree\n'"
+keys -l "$sh_down"; keys -l "$sh_down"
+char 03
+says "Shift+Down selects the lines it crosses" "Copied 6 character(s)."
+char 02                                    # Ctrl+B, last line
+char 05
+char 10                                    # paste, two lines
+char 13
+saved "the lines paste back as lines" "one" 3
+saved "and the second one follows" "two" 4
+
+start "printf 'alpha\nbeta\ngamma\n'"
+keys -l "$sh_down"
+char 0b                                    # Ctrl+K cuts the selection
+says "Ctrl+K cuts a keyboard selection" "Cut 5 character(s)."
+char 13
+saved "the cut joins the two lines it spanned" "beta"
+
+start "printf 'hello world\nsecond\n'"
+i=0; while [ "$i" -lt 5 ]; do keys -l "$sh_right"; i=$((i + 1)); done
+keys -l "$sh_left"; keys -l "$sh_left"
+char 03
+says "Shift+Left shrinks the selection back to the anchor" "Copied 3 character(s)."
+
+start "printf 'hello world\nsecond\n'"
+keys -l "$sh_right"; keys -l "$sh_right"
+keys Right                                 # a plain move is not an extension
+char 03
+says "a plain arrow drops the selection" "Copy lines ("
+char 1b; char 1b
+
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
     exit 1

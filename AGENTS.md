@@ -4,7 +4,7 @@
 
 **qi** (pronounced *key*) is a lightweight, ncurses-based terminal text editor written in C. It targets macOS and Linux and emphasises simplicity, low memory use, and support for files of any size.
 
-- **Current version**: 1.1.99
+- **Current version**: 1.1.100
 - **License**: GPL v3 (as of v1.1.9; earlier versions are proprietary)
 - **Author**: Christopher Camacho
 - **Repository**: https://github.com/quatscho/qi
@@ -49,7 +49,7 @@
 
 | Symbol | Value / Type | Purpose |
 |---|---|---|
-| `VERSION` | `"1.1.99"` | Version string shown in title bar and `--version` |
+| `VERSION` | `"1.1.100"` | Version string shown in title bar and `--version` |
 | `TAB_STOP` | 8 | Columns between tab stops, counted from the left edge of the text area |
 | `MAX_LINE_LEN` | 512 | Growth cap: `growth_capped()` stops a line still under it from crossing it, while a line already past it keeps taking edits |
 | `MAX_UNDO` / `UNDO_CAP` | 500 | Undo/redo ring buffer capacity |
@@ -92,6 +92,14 @@ Invoking the binary as `view` or `roqi` also enables read-only mode automaticall
 | Ctrl+O | Open file |
 | Ctrl+Q | Quit (prompts if unsaved) |
 
+### Selection
+| Key | Action |
+|---|---|
+| Shift+arrows | Extend a selection from the cursor |
+| Shift+Home / Shift+End | Extend a selection to the line ends |
+| Ctrl+C | Copy the selection |
+| Ctrl+K | Cut the selection |
+
 ### Navigation
 | Key | Action |
 |---|---|
@@ -112,8 +120,8 @@ Invoking the binary as `view` or `roqi` also enables read-only mode automaticall
 |---|---|
 | Ctrl+N | Duplicate current line |
 | Ctrl+D | Delete line(s) interactive (supports `!` for force-delete) |
-| Ctrl+K / Ctrl+Shift+K | Cut line(s) |
-| Ctrl+C | Copy line(s) |
+| Ctrl+K / Ctrl+Shift+K | Cut the selection, or line(s) |
+| Ctrl+C | Copy the selection, or line(s) |
 | Ctrl+P | Paste line(s) |
 | Ctrl+W | Delete word left |
 | Alt/Opt+J | Move line down |
@@ -209,6 +217,7 @@ The help window is a scrollable ncurses popup. The top border uses `ACS_RTEE` (`
 - **External file change detection**: `stat()` is called each main loop iteration; if `st_mtime` differs from `file_mtime`, the user is prompted to reload.
 - **SIGTERM / SIGHUP**: Handler sets `got_fatal_signal`; the main loop checks it right after `getch()` and saves if modified before exiting. Both are installed with `sigaction()` and no `SA_RESTART`, so the read waiting for a key returns straight away: with `signal()` the read resumed and the flag went unread until the next keypress, leaving an idle editor running after its terminal had gone.
 - **Bracketed paste**: Enabled via `\033[?2004h`; `is_pasting` flag suppresses per-character undo records during paste.
+- **Selection**: `sel_line`/`sel_start_col` and `sel_end_line`/`sel_end_col` are the two ends of a byte range, the first inclusive and the last exclusive. A mouse selection stays inside one line (double-click a word, triple-click the line); a keyboard one starts at the cursor and runs on with `Shift+arrows` or `Shift+Home/End`. ncurses reports those as `KEY_SLEFT`/`KEY_SRIGHT`, `KEY_SR`/`KEY_SF` and `KEY_SHOME`/`KEY_SEND`, while word motion has its own codes, so `Ctrl+Left`/`Ctrl+Right` still step by words. The first shift key of a run fixes `sel_anchor_*` at the cursor, and later ones keep the earlier end in `sel_line`/`sel_start_col` whichever way the cursor moves, so `Shift+Left` unselects back to the anchor. A key that is not a shift motion drops the selection before its own frame is drawn (`sel_drop`), so a highlight never outlives its cursor. `Ctrl+C` copies the range into `clipboard_line` — the text itself for a range inside one line, every line it covers joined by newlines otherwise — and `Ctrl+K` cuts it, joining what is left of the first line to what follows the last; a one-line clipboard pastes inline, a multi-line one pastes as lines.
 - **Mouse**: `BUTTON1_PRESSED` for click-to-position; `BUTTON4_PRESSED` / `BUTTON5_PRESSED` for scroll wheel. Terminal native selection requires Shift+click (ncurses captures unmodified mouse events). A click maps through the same geometry as cursor motion (`line_display_rows()` and `byte_at_display()`), so it lands on a wrapped row where Down would and, inside a wide character, on that character's first byte.
 - **Backup**: When `-b` is set, `save_file()` copies the existing file to `filename.bak` before writing. Checks for existing `.bak` before overwriting.
 - **Tabs**: a tab runs from the left edge of the text area to the next `TAB_STOP`, so its width depends on the column it starts at, and `tab_cells()` is the only place that works it out. The renderer draws that many spaces instead of the tab byte, so the terminal's own tab stops cannot disagree with the geometry; a tab that would cross the wrap column moves whole to the next row as a full stop, which keeps the marker column free. This is what keeps cursor motion, clicks, the wrap marker and find highlighting lined up on tab-indented lines.

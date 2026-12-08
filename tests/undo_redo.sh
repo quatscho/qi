@@ -224,15 +224,24 @@ check "over budget: the history is spent" "Nothing to undo!" "$(status_line)"
 
 # ---- 6. the budget says so when it drops history ------------------------
 # ~6 MB holds about five snapshots under the 32 MB budget, so the sixth undo
-# has to drop the oldest one.  The note is drawn for one frame, so every undo
-# is read as it happens.
+# has to drop the oldest one.  The note is drawn on the frame that undo
+# produces and is gone again with the next key, so the check waits for that
+# frame instead of sleeping and hoping it was quick enough.
 start_big 6000                         # ~6 MB
 text aaaaaaaa                          # eight edits to undo
 seen=0
 i=0
 while [ "$i" -lt 8 ]; do
-    key $CTRL_U
-    case "$($Q capture-pane -p -t t | tail -1)" in
+    before=$($Q capture-pane -p -t t)
+    $Q send-keys -t t -H "$CTRL_U"
+    j=0; now=$before
+    while [ "$j" -lt 150 ]; do          # up to 3 s for the undo to draw
+        now=$($Q capture-pane -p -t t)
+        [ "$now" != "$before" ] && break
+        sleep 0.02
+        j=$((j + 1))
+    done
+    case "$now" in
         *"32 MB budget"*) seen=$((seen + 1)) ;;
     esac
     i=$((i + 1))

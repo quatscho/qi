@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.99 (2026)
+ * Version: 1.1.100 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -36,7 +36,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.99"
+#define VERSION "1.1.100"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -123,13 +123,21 @@ static char *clipboard_line = NULL;
 static int syntax_highlight_enabled = 1;
 static int gutter_visible = 1;
 
-/* ---------- Mouse Selection State ---------- */
-/* Byte-index range of a double- or triple-click selection on a single line.
- * sel_start_col is inclusive, sel_end_col is exclusive. */
+/* ---------- Selection State ---------- */
+/* A byte range from sel_start_col on sel_line to sel_end_col on sel_end_line:
+ * the first is inclusive, the last exclusive. A mouse selection is always
+ * inside one line; a keyboard one starts at the cursor and may run down the
+ * buffer. sel_anchor_* is the end that stays still while the cursor moves. */
 static int sel_active    = 0;
 static int sel_line      = -1;
+static int sel_end_line  = -1;
 static int sel_start_col = 0;
 static int sel_end_col   = 0;
+static int sel_anchor_line = -1;
+static int sel_anchor_col  = -1;
+/* A handled key that did not extend the selection drops it, just before the
+ * next frame, so no keystroke ever leaves a stale highlight behind. */
+static int sel_drop = 0;
 
 /* Search highlighting: the hits from the last Ctrl+F or Ctrl+R, so the buffer
  * shows them while stepping through. Every hit is find_hit_len bytes long (the
@@ -1522,9 +1530,19 @@ void draw_screen(void) {
                 continue;
             }
 
-            /* Selection highlight (double- or triple-click) */
-            int in_sel = (sel_active && file_line_index == sel_line
-                          && j >= sel_start_col && j < sel_end_col);
+            /* Selection highlight: the whole of a line the range runs
+             * through, and the covered part of the two it starts and ends on. */
+            int in_sel = 0;
+            if (sel_active) {
+                if (file_line_index == sel_line && file_line_index == sel_end_line)
+                    in_sel = j >= sel_start_col && j < sel_end_col;
+                else if (file_line_index == sel_line)
+                    in_sel = j >= sel_start_col;
+                else if (file_line_index == sel_end_line)
+                    in_sel = j < sel_end_col;
+                else
+                    in_sel = file_line_index > sel_line && file_line_index < sel_end_line;
+            }
             if (in_sel) {
                 attron(COLOR_PAIR(PAIR_SELECT));
                 draw_glyph(line, j, clen, cw);
@@ -1994,40 +2012,137 @@ static void process_line_ranges_interactive(int is_cut_mode) {
 
 /* ---------- Selection-based Copy / Cut / Paste ---------- */
 
-/* Copy the active mouse selection (a byte range on a single line) into
- * clipboard_line.  Returns 1 on success, 0 if no selection is active. */
+/* Drop the selection, anchor and all. */
+static void clear_selection(void) {
+    sel_active      = 0;
+    sel_anchor_line = -1;
+    sel_anchor_col  = -1;
+}
+
+/* Bytes the selection covers, not counting the line breaks between lines. */
+static int selection_chars(void) {
+    int n = 0;
+    for (int i = sel_line; i <= sel_end_line; i++) {
+        int from = (i == sel_line) ? sel_start_col : 0;
+        int to   = (i == sel_end_line) ? sel_end_col : (int)strlen(lines[i]);
+        if (to > from) n += to - from;
+    }
+    return n;
+}
+
+/* The motions a shift key extends a selection with, shared with the plain
+ * keys so a selected cursor moves exactly like an unselected one. */
+static void move_cursor(int key) {
+    if (key == KEY_UP)        move_display_rows(-1);
+    else if (key == KEY_DOWN) move_display_rows(1);
+    else if (key == KEY_LEFT) cursor_x = utf8_prev_start(lines[current_line], cursor_x);
+    else if (key == KEY_RIGHT) {
+        int len = (int)strlen(lines[current_line]);
+        if (cursor_x < len) {
+            cursor_x += utf8_seq_len((unsigned char)lines[current_line][cursor_x]);
+            if (cursor_x > len) cursor_x = len;
+        }
+    }
+    else if (key == KEY_HOME) cursor_x = 0;
+    else if (key == KEY_END)  cursor_x = (int)strlen(lines[current_line]);
+}
+
+/* Move the cursor and carry the selection with it. The first shift key of a
+ * run fixes the anchor at the cursor; from then on the earlier end is kept in
+ * sel_line/sel_start_col whichever way the cursor goes, so the range is always
+ * the one that would be dragged out with the mouse. */
+static void selection_move(int key) {
+    if (sel_anchor_line < 0) {
+        sel_anchor_line = current_line;
+        sel_anchor_col  = cursor_x;
+    }
+    move_cursor(key);
+    int a_line = sel_anchor_line, a_col = sel_anchor_col;
+    int c_line = current_line,    c_col = cursor_x;
+    if (c_line < a_line || (c_line == a_line && c_col < a_col)) {
+        int tl = a_line, tc = a_col;
+        a_line = c_line; a_col = c_col;
+        c_line = tl;     c_col = tc;
+    }
+    sel_line = a_line;     sel_start_col = a_col;
+    sel_end_line = c_line; sel_end_col   = c_col;
+    sel_active = (a_line != c_line || a_col != c_col);
+    scroll_into_view();
+    sel_drop = 0;
+}
+
+/* Copy the selection into clipboard_line: one line for a selection inside one
+ * line, otherwise every line it covers joined by newlines, each with a
+ * trailing one so the line-based paste can put them back. Returns 1 on
+ * success, 0 if nothing is selected. */
 static int copy_selection(void) {
-    if (!sel_active || sel_start_col >= sel_end_col) return 0;
-    int len = sel_end_col - sel_start_col;
+    if (!sel_active) return 0;
+    if (sel_line == sel_end_line && sel_start_col >= sel_end_col) return 0;
+
+    size_t total = 1;                          /* the trailing line break */
+    for (int i = sel_line; i <= sel_end_line; i++) {
+        int from = (i == sel_line) ? sel_start_col : 0;
+        int to   = (i == sel_end_line) ? sel_end_col : (int)strlen(lines[i]);
+        if (to < from) to = from;
+        total += (size_t)(to - from);
+        if (i < sel_end_line) total++;         /* the break it runs over */
+    }
+    char *buf = malloc(total + 1);
+    if (!buf) return 0;
+    char *dst = buf;
+    for (int i = sel_line; i <= sel_end_line; i++) {
+        int from = (i == sel_line) ? sel_start_col : 0;
+        int to   = (i == sel_end_line) ? sel_end_col : (int)strlen(lines[i]);
+        if (to < from) to = from;
+        memcpy(dst, lines[i] + from, (size_t)(to - from));
+        dst += to - from;
+        if (i < sel_end_line) *dst++ = '\n';
+    }
+    /* A range that ends at the start of a line already carries that break, so
+     * the clipboard only gains one when it does not have one. */
+    if (dst == buf || dst[-1] != '\n') *dst++ = '\n';
+    *dst = '\0';
     free(clipboard_line);
-    clipboard_line = malloc(len + 2); /* text + '\n' + '\0' */
-    if (!clipboard_line) return 0;
-    memcpy(clipboard_line, lines[sel_line] + sel_start_col, len);
-    clipboard_line[len]     = '\n';
-    clipboard_line[len + 1] = '\0';
+    clipboard_line = buf;
     return 1;
 }
 
-/* Cut the active mouse selection: copy it then delete the bytes from the
- * line.  Returns 1 on success, 0 if no selection is active. */
+/* Cut the selection: copy it, then delete it from the buffer. A range inside
+ * one line is a memmove; one across lines joins what is left of the first line
+ * to what follows the last and removes the lines between. Returns 1 on
+ * success, 0 if nothing is selected. */
 static int cut_selection(void) {
     if (!copy_selection()) return 0;
     if (read_only_mode) {
         snprintf(status_msg, sizeof(status_msg), "File is Read-Only! Cannot cut.");
         return 0;
     }
-    int len = (int)strlen(lines[sel_line]);
-    int cut_len = sel_end_col - sel_start_col;
-    save_undo_state_single(sel_line);
-    memmove(lines[sel_line] + sel_start_col,
-            lines[sel_line] + sel_end_col,
-            len - sel_end_col + 1);
+    int cut_chars = selection_chars();
+    if (sel_line == sel_end_line) {
+        int len = (int)strlen(lines[sel_line]);
+        save_undo_state_single(sel_line);
+        memmove(lines[sel_line] + sel_start_col,
+                lines[sel_line] + sel_end_col,
+                len - sel_end_col + 1);
+    } else {
+        int tail = (int)strlen(lines[sel_end_line]) - sel_end_col;
+        char *joined = malloc((size_t)sel_start_col + tail + 1);
+        if (!joined) return 0;
+        memcpy(joined, lines[sel_line], sel_start_col);
+        memcpy(joined + sel_start_col, lines[sel_end_line] + sel_end_col,
+               (size_t)tail + 1);
+        save_undo_state_batch(sel_line, sel_end_line - sel_line + 1);
+        free(lines[sel_line]);
+        lines[sel_line] = joined;
+        for (int i = sel_end_line; i > sel_line; i--) remove_line_at(i);
+        clamp_scroll();
+    }
     /* Move cursor to start of the cut region */
     current_line = sel_line;
     cursor_x     = sel_start_col;
-    sel_active   = 0;
+    clear_selection();
     is_modified  = 1;
-    snprintf(status_msg, sizeof(status_msg), "Cut %d character(s).", cut_len);
+    snprintf(status_msg, sizeof(status_msg), "Cut %d character(s).", cut_chars);
     return 1;
 }
 
@@ -2601,8 +2716,8 @@ void show_help_window(void) {
         { "",              "",                            0 },
         { "EDITING",       NULL,                         1 },
         { "Ctrl+D",        "Delete line(s)",             0 },
-        { "Ctrl+C",        "Copy line(s)",               0 },
-        { "Ctrl+Shift+K",  "Cut line(s)",                0 },
+        { "Ctrl+C",        "Copy line(s) / selection",   0 },
+        { "Ctrl+Shift+K",  "Cut line(s) / selection",    0 },
         { "Ctrl+P",        "Paste line",                 0 },
         { "Ctrl+W",        "Delete word left",           0 },
         { "Ctrl+N",        "Duplicate line",             0 },
@@ -2610,6 +2725,10 @@ void show_help_window(void) {
         { "Alt/Opt+J",     "Swap line down",             0 },
         { "Tab",           "Indent",                     0 },
         { "Shift+Tab",     "Dedent",                     0 },
+        { "",              "",                            0 },
+        { "SELECTION",     NULL,                         1 },
+        { "Shift+arrows",  "Select text",                0 },
+        { "Shift+Home/End","Select to the line ends",    0 },
         { "",              "",                            0 },
         { "NAVIGATION",    NULL,                         1 },
         { "Ctrl+T",        "Top of file",                0 },
@@ -2746,11 +2865,13 @@ static void handle_mouse_event(void) {
 
                         if (me.bstate & BUTTON1_TRIPLE_CLICKED) {
                             /* Triple-click: select entire line */
-                            sel_active    = 1;
-                            sel_line      = i;
-                            sel_start_col = 0;
-                            sel_end_col   = (int)strlen(lines[i]);
-                            cursor_x      = sel_end_col;
+                            sel_active      = 1;
+                            sel_line        = i;
+                            sel_end_line    = i;
+                            sel_start_col   = 0;
+                            sel_end_col     = (int)strlen(lines[i]);
+                            sel_anchor_line = -1;
+                            cursor_x        = sel_end_col;
                         } else if (me.bstate & BUTTON1_DOUBLE_CLICKED) {
                             /* Double-click: select word or single non-space char
                              * under the cursor.  cursor_x is a byte offset. */
@@ -2782,14 +2903,16 @@ static void handle_mouse_event(void) {
                                     end = cx + 1;
                                 }
                             }
-                            sel_active    = 1;
-                            sel_line      = i;
-                            sel_start_col = start;
-                            sel_end_col   = end;
-                            cursor_x      = end;
+                            sel_active      = 1;
+                            sel_line        = i;
+                            sel_end_line    = i;
+                            sel_start_col   = start;
+                            sel_end_col     = end;
+                            sel_anchor_line = -1;
+                            cursor_x        = end;
                         } else {
                             /* Single click: clear any active selection */
-                            sel_active = 0;
+                            clear_selection();
                         }
                         break;
                     }
@@ -2798,7 +2921,7 @@ static void handle_mouse_event(void) {
                 if (!found && line_count > 0) {
                     current_line = line_count - 1;
                     cursor_x = (int)strlen(lines[current_line]);
-                    sel_active = 0;
+                    clear_selection();
                 }
             }
         }
@@ -3009,34 +3132,29 @@ static void handle_printable_char(int ch, int paste_batch_active) {
 
 /* Keys the command dispatch does not claim: movement, editing, text entry. */
 static void handle_input_key(int ch, int paste_batch_active) {
-    if (ch == KEY_UP) {
-        move_display_rows(-1);
+    /* Shift with an arrow, Home or End extends the selection instead of
+     * moving the cursor on its own. ncurses hands these over as the shifted
+     * key codes: KEY_SLEFT/SRIGHT for the arrows, KEY_SR/SF for up and down,
+     * KEY_SHOME/SEND for the line ends. */
+    if (ch == KEY_SLEFT)  { selection_move(KEY_LEFT);  return; }
+    if (ch == KEY_SRIGHT) { selection_move(KEY_RIGHT); return; }
+    if (ch == KEY_SR)     { selection_move(KEY_UP);    return; }
+    if (ch == KEY_SF)     { selection_move(KEY_DOWN);  return; }
+    if (ch == KEY_SHOME)  { selection_move(KEY_HOME);  return; }
+    if (ch == KEY_SEND)   { selection_move(KEY_END);   return; }
+
+    if (ch == KEY_UP || ch == KEY_DOWN || ch == KEY_LEFT || ch == KEY_RIGHT) {
+        move_cursor(ch);
         scroll_into_view();
     }
-    else if (ch == KEY_DOWN) {
-        move_display_rows(1);
-        scroll_into_view();
-    }
-    else if (ch == KEY_LEFT) {
-        cursor_x = utf8_prev_start(lines[current_line], cursor_x);
-        scroll_into_view();
-    }
-    else if (ch == KEY_RIGHT) {
-        int len = (int)strlen(lines[current_line]);
-        if (cursor_x < len) {
-            cursor_x += utf8_seq_len((unsigned char)lines[current_line][cursor_x]);
-            if (cursor_x > len) cursor_x = len;
-        }
-        scroll_into_view();
-    }
-    else if (ch == KEY_SLEFT || ch == KEY_WORD_LEFT_1 || ch == KEY_WORD_LEFT_2) {
+    else if (ch == KEY_WORD_LEFT_1 || ch == KEY_WORD_LEFT_2) {
         if (cursor_x > 0) {
             while (cursor_x > 0 && isspace((unsigned char)lines[current_line][cursor_x-1])) cursor_x--;
             while (cursor_x > 0 && !isspace((unsigned char)lines[current_line][cursor_x-1])) cursor_x--;
         }
         draw_screen(); return;
     }
-    else if (ch == KEY_SRIGHT || ch == KEY_WORD_RIGHT_1 || ch == KEY_WORD_RIGHT_2) {
+    else if (ch == KEY_WORD_RIGHT_1 || ch == KEY_WORD_RIGHT_2) {
         int len = strlen(lines[current_line]);
         if (cursor_x < len) {
             while (cursor_x < len && !isspace((unsigned char)lines[current_line][cursor_x])) cursor_x++;
@@ -3233,6 +3351,9 @@ int main(int argc, char *argv[]) {
     int paste_batch_active = 0;
 
     while (1) {
+        /* A key that did not extend the selection drops it here, before the
+         * frame it caused, so no keystroke leaves a stale highlight behind. */
+        if (sel_drop) { clear_selection(); sel_drop = 0; }
         draw_screen();
         /* Only input redraws the screen, so wake now and then while a message
          * is up; without that an idle editor keeps it forever. The read goes
@@ -3248,6 +3369,9 @@ int main(int argc, char *argv[]) {
             break;
         }
         if (ch == ERR) continue;
+        /* A mouse report brings its own selection; every other key has to ask
+         * for one back by being a shift motion. */
+        sel_drop = (ch == KEY_MOUSE) ? 0 : 1;
 
         if (ch == 27) {
             nodelay(stdscr, TRUE);
@@ -3461,6 +3585,7 @@ int main(int argc, char *argv[]) {
              * otherwise fall back to the interactive line-range cut. */
             if (sel_active) {
                 cut_selection();
+                sel_drop = 0;
             } else {
                 cut_lines_interactive();
             }
@@ -3470,8 +3595,9 @@ int main(int argc, char *argv[]) {
              * otherwise fall back to the interactive line-range copy. */
             if (sel_active) {
                 if (copy_selection()) {
-                    int copied_len = sel_end_col - sel_start_col;
-                    sel_active = 0;
+                    int copied_len = selection_chars();
+                    clear_selection();
+                    sel_drop = 0;
                     snprintf(status_msg, sizeof(status_msg), "Copied %d character(s).", copied_len);
                 }
             } else {
