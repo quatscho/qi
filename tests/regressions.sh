@@ -401,7 +401,7 @@ check "a row wrapped by a wide glyph is marked" 1 \
 row_lacks "and the glyph is not left on that row" 3 "漢"
 row_has "the glyph starts the row below" 4 "漢"
 click 4 6                                  # first text cell of the glyph's row
-says "a click on that row selects the glyph" "Ln: 1 Col: 114"
+says "a click on that row selects the glyph" "Ln: 1 Col: 1 |"
 check "and the cursor is drawn on that row, not the one above" 3 "$(cursor_row)"
 
 # ---- 18. Save keeps trailing whitespace unless asked to trim it -------
@@ -440,6 +440,19 @@ check "a click on a tab-indented line lands on the glyph under it" 15 "$(cursor_
 check "a tab that would cross the wrap column starts the next row" 1 \
     "$(row 4 | sed 's/ *$//' | grep -c '>$')"
 row_has "and is drawn at the full stop there" 5 "        z"
+
+# ---- 20. Col: is the column the cursor is drawn in ---------------------
+# It was the byte offset modulo the row width, so a tab or a wide character
+# pointed it at a column the cursor was not on. It is display_pos() now, the
+# same call that places the cursor, so the two cannot disagree.
+colfix='BEGIN { print "\tabc"; print "漢字かな"; for (i = 3; i <= 19; i++) print "line " i }'
+start "awk '$colfix'" 1.6 "$UTF8"
+$Q send-keys -t t -N 2 Right; sleep 0.5
+says "Col: counts a tab as the columns it covers" "Ln: 1 Col: 10 |"
+$Q send-keys -t t Down; sleep 0.3
+char 01                                    # Ctrl+A, start of line
+$Q send-keys -t t -N 2 Right; sleep 0.5
+says "and counts a wide character as two columns" "Ln: 2 Col: 5 |"
 
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2

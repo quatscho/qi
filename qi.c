@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.96 (2026)
+ * Version: 1.1.97 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -36,7 +36,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.96"
+#define VERSION "1.1.97"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -1607,14 +1607,17 @@ void draw_screen(void) {
 
     move(LINES - 1, 0); clrtoeol();
 
+    /* The column the cursor is drawn in, not its byte offset: a tab and a wide
+     * glyph each take more than one cell. The status row and the cursor itself
+     * both read it from this one call, so the two cannot disagree. */
+    int cursor_dcol;
+    display_pos(current_line, cursor_x, NULL, &cursor_dcol);
+
     if (*msg) {
         attron(COLOR_PAIR(PAIR_YELLOW));
         mvprintw(LINES - 1, 0, "%.*s", COLS - 1, msg);
         attroff(COLOR_PAIR(PAIR_YELLOW));
     } else {
-        int tw_s = COLS - 1 - (line_digits() + 3);
-        int vis_col = (tw_s > 0) ? (cursor_x % tw_s) + 1 : cursor_x + 1;
-
         move(LINES -1, 0);
         clrtoeol();
 
@@ -1628,7 +1631,7 @@ void draw_screen(void) {
         attroff(COLOR_PAIR(mode_col) | A_BOLD);
 
         if (!is_modified) {
-            printw("Ln: %d Col: %d | (Ctrl+? for Help)", current_line + 1, vis_col);
+            printw("Ln: %d Col: %d | (Ctrl+? for Help)", current_line + 1, cursor_dcol + 1);
         } else {
             int total_chars = 0, modified_lines = 0;
             for (int i = 0; i < line_count; i++) {
@@ -1636,13 +1639,11 @@ void draw_screen(void) {
                 if (tracker_is_modified(i, 0)) modified_lines++;
             }
             printw("Lines Mod: %d | Total Chars: %d | Ln: %d Col: %d | (Ctrl+? for Help)",
-                modified_lines, total_chars, current_line + 1, vis_col);
+                modified_lines, total_chars, current_line + 1, cursor_dcol + 1);
         }
     }
 
-    int cursor_dcol;
     int cursor_physical_row = 2 + cursor_screen_row();
-    display_pos(current_line, cursor_x, NULL, &cursor_dcol);
     int cursor_physical_col = gutter_cols() + cursor_dcol;
 
     if (cursor_physical_row < LINES - 2) move(cursor_physical_row, cursor_physical_col);
