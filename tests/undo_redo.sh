@@ -27,14 +27,35 @@ command -v tmux >/dev/null 2>&1 || guard "tmux is required for these tests"
 
 fails=0
 
-# Kill first: qi saves a modified buffer when the terminal goes away, and that
-# write would land on the file written next.
-stop() { $Q kill-server 2>/dev/null; sleep 0.3; }
+# One idle session keeps the tmux server up: starting a server costs seconds on
+# a loaded machine, and every fixture would pay that again.
+$Q new-session -d -s keep 'sleep 100000' 2>/dev/null
+
+# Kill first: qi saves a modified buffer when its pane goes, and that write
+# would land on the file written next.
+stop() {
+    $Q kill-session -t t 2>/dev/null
+    i=0
+    while $Q has-session -t t 2>/dev/null && [ "$i" -lt 40 ]; do
+        sleep 0.025; i=$((i + 1))
+    done
+}
 
 # Row 3 is the first buffer line, "<gutter><text><padding><right border>", and
 # test content never contains a run of two spaces, so the first such run ends
 # the text.  launch() below reads it too.
 text_line() { $Q capture-pane -p -t t | sed -n '3p' | sed 's/^[^a-zA-Z]*//; s/  .*$//'; }
+
+# Wait up to $2 seconds (default 5) for the screen to show $1.
+shows() {
+    i=0
+    while [ "$i" -lt $(( ${2:-5} * 40 )) ]; do
+        $Q capture-pane -p -t t | grep -qF -- "$1" && return 0
+        sleep 0.025
+        i=$((i + 1))
+    done
+    return 1
+}
 
 # Launch on buf.txt and wait until its first line, $1, is drawn: that happens
 # once the file is loaded, so it says the editor is ready for keys.  A fixed
@@ -104,7 +125,7 @@ wait_count() { # $1 = "=" or "!", $2 = count, $3 = limit in seconds
     return 1
 }
 leading_a() { text_line | grep -o '^a*' | tr -d '\n' | wc -c | tr -d ' '; }
-pane_rss() { ps -o rss= -p "$($Q list-panes -F '#{pane_pid}')" | tr -d ' '; }
+pane_rss() { ps -o rss= -p "$($Q list-panes -t t -F '#{pane_pid}')" | tr -d ' '; }
 
 check() { # name, expected, actual
     if [ "$2" = "$3" ]; then
@@ -181,7 +202,8 @@ fi
 start_big 34000                        # ~34 MB
 full=$(file_lines)
 key 04                                 # Ctrl+D asks for a range
-$Q send-keys -t t -l "2-6000"; sleep 0.6
+$Q send-keys -t t -l "2-6000"
+shows "2-6000" || guard "the range prompt never showed the range"
 key 0d                                 # Enter
 wait_count "!" "$full"                 # the new count is drawn
 shrunk=$(file_lines)
