@@ -1,0 +1,16 @@
+# qi checklist
+
+The ranked follow-up list for qi. Each item gets one turn: implement it, verify
+it in a real terminal, add a regression check, keep `make check` green, then
+review the change with fresh eyes and commit it with the tarball regenerated.
+
+- [x] 1. Trailing whitespace is stripped on every save — 1.1.95 (`f035cb1`)
+- [x] 2. Tab width is measured in two places that disagree — 1.1.96 (`1eff1d6`)
+- [x] 3. `Col:` reports a byte count, not the column drawn — 1.1.97 (`e13e10b`)
+- [x] 4. A line past `MAX_LINE_LEN` stops taking edits — 1.1.98 (`34f1a27`)
+- [x] 5. SIGTERM/SIGHUP does not reach an editor waiting for a key — 1.1.99 (`153e079`)
+- [x] 6. No keyboard selection for copy and cut — 1.1.100 (`60bad37`)
+- [x] 7. The keyboard selection never arrives inside tmux — 1.1.101 (`c1a26be`)
+- [x] 8. Search is forward-only, case-blind, not whole-word, and cannot repeat — 1.1.102 (`662ae01`)
+- [x] 9. Paths are silently truncated at 256 bytes — current_filename, prompts and .swp names — 1.1.103
+- [ ] 10. No horizontal no-wrap mode — qi always hard-wraps long lines

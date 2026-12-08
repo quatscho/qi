@@ -775,6 +775,29 @@ start "printf 'x\n'"
 alt n
 says "a repeat with no earlier find says so" "Nothing to repeat"
 
+# ---- 25. A path longer than 255 bytes is kept whole ---------------------
+# current_filename held 256 bytes, so a deeper path was cut and the save went
+# to a name that does not exist instead of the file that had been opened.
+seg_a=$(awk 'BEGIN{s="";for(i=0;i<90;i++)s=s"a";print s}')
+seg_b=$(awk 'BEGIN{s="";for(i=0;i<90;i++)s=s"b";print s}')
+seg_c=$(awk 'BEGIN{s="";for(i=0;i<90;i++)s=s"c";print s}')
+longdir="$TMP/$seg_a/$seg_b/$seg_c"
+mkdir -p "$longdir"
+longfile="$longdir/long.txt"
+printf 'one\n' > "$longfile"
+check "the fixture path is past 255 bytes" 1 \
+    "$([ "${#longfile}" -gt 255 ] && echo 1 || echo 0)"
+
+stop
+$Q new-session -d -s t -x 120 -y 29 \
+    "cd $TMP && TERM=xterm-256color $QI '$longfile'"
+await 15 drawn || guard "could not start $QI on a long path"
+settle
+keys -l X
+char 13                                    # save
+says "a path past 255 bytes still saves" "Saved successfully to"
+wrote "the edit landed in the file the long path names" "$longfile" 1 "Xone"
+
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
     exit 1

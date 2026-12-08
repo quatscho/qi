@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.102 (2026)
+ * Version: 1.1.103 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -30,13 +30,17 @@
 #include "color.h"
 
 #define MAX_LINE_LEN 512
+/* A whole path: current_filename, the Open/Save As prompts, and the .swp and
+ * .bak names built from them. Long enough for PATH_MAX everywhere, so a path
+ * is never cut into a different file's name. */
+#define QI_PATH_MAX 4096
 #define CTRL_KEY(k) ((k) & 0x1f)
 #define UNDO_CAP 500     /* undo/redo ring-buffer capacity */
 #define UNDO_BUDGET_BYTES ((size_t)(32 * 1024 * 1024)) /* history cap, both rings */
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.102"
+#define VERSION "1.1.103"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -114,7 +118,7 @@ int scroll_y = 0;
 /* Display row of scroll_y shown at the top of the text area, so a line taller
  * than the window can be scrolled within itself. */
 static int scroll_row = 0;
-char current_filename[256] = "untitled.txt";
+char current_filename[QI_PATH_MAX] = "untitled.txt";
 char status_msg[1024] = "";
 /* What the status row showed last and when that text first appeared: a message
  * holds the row for STATUS_MSG_TTL_MS and then hands it back (draw_screen()). */
@@ -651,18 +655,21 @@ static void split_path(const char *buf, char *dir, size_t dir_size,
 
 /* A leading ~ (alone or before a slash) is $HOME; ~user is left alone. The
  * prompt keeps the short form, everything that touches the filesystem uses
- * this. */
-static void expand_home(const char *path, char *out, size_t out_size) {
-    if (path[0] != '~' || (path[1] != '\0' && path[1] != '/')) {
-        snprintf(out, out_size, "%s", path);
-        return;
+ * this. Returns 0, with `out` empty, when the result would not fit: a path is
+ * refused rather than cut short into one that names something else. */
+static int expand_home(const char *path, char *out, size_t out_size) {
+    const char *home = NULL;
+    if (path[0] == '~' && (path[1] == '\0' || path[1] == '/')) {
+        home = getenv("HOME");
+        if (home && !home[0]) home = NULL;
     }
-    const char *home = getenv("HOME");
-    if (!home || !home[0]) {
-        snprintf(out, out_size, "%s", path);
-        return;
+    int n = home ? snprintf(out, out_size, "%s%s", home, path + 1)
+                 : snprintf(out, out_size, "%s", path);
+    if (n < 0 || (size_t)n >= out_size) {
+        out[0] = '\0';
+        return 0;
     }
-    snprintf(out, out_size, "%s%s", home, path + 1);
+    return 1;
 }
 
 static int path_cand_cmp(const void *a, const void *b) {
@@ -673,8 +680,8 @@ static int path_cand_cmp(const void *a, const void *b) {
  * name, sorted; directories keep a trailing '/'. Hidden entries only show when
  * the name starts with '.', as in a shell. */
 static int collect_path_cands(const char *dir, const char *name) {
-    char real[PATH_NAME_MAX * 2];
-    expand_home(dir, real, sizeof(real));
+    char real[QI_PATH_MAX];
+    if (!expand_home(dir, real, sizeof(real))) return 0;
     DIR *d = opendir(real[0] ? real : ".");
     if (!d) return 0;
 
@@ -687,7 +694,7 @@ static int collect_path_cands(const char *dir, const char *name) {
         if (strncmp(nm, name, nlen) != 0) continue;
 
         size_t nmlen = strlen(nm);
-        if (nmlen >= PATH_NAME_MAX) continue; /* longer than any prompt holds */
+        if (nmlen >= PATH_NAME_MAX) continue; /* longer than a name can be on disk */
 
         /* Joined by hand rather than with a format string: d_name is 256
          * bytes on Linux and 1024 on macOS, so no %s argument can be proved
@@ -722,7 +729,7 @@ static int complete_path(char *buf, size_t buf_size, int idx) {
         idx = 2;
     }
 
-    char dir[PATH_NAME_MAX];
+    char dir[QI_PATH_MAX];
     const char *name;
     split_path(buf, dir, sizeof(dir), &name);
 
@@ -1181,13 +1188,20 @@ void redo_op(void) {
 
 /* ---------- File I/O ---------- */
 void load_file(const char *filename) {
+    if (strlen(filename) >= sizeof(current_filename)) {
+        snprintf(status_msg, sizeof(status_msg), "Path is too long to open.");
+        return;
+    }
+    /* The reload path hands back current_filename itself. */
+    if (filename != current_filename)
+        snprintf(current_filename, sizeof(current_filename), "%s", filename);
     for (int i = 0; i < undo_count; i++) free_op(&undo_buf[(undo_head + i) % UNDO_CAP]);
     undo_head = 0; undo_count = 0; undo_bytes = 0;
     history_trim_pending = 0; history_trim_told = 0;
     redo_clear();
     clear_find_hits();
 
-    char swp_filename[256];
+    char swp_filename[QI_PATH_MAX + 8];
     snprintf(swp_filename, sizeof(swp_filename), ".%s.swp", filename);
     const char *target_file = filename;
     FILE *swp_fp = fopen(swp_filename, "r");
@@ -1225,10 +1239,8 @@ void load_file(const char *filename) {
         free(buf);
         fclose(fp);
         ensure_one_line();
-        strncpy(current_filename, filename, sizeof(current_filename) - 1);
         scroll_y = 0; scroll_row = 0; current_line = 0; cursor_x = 0; is_modified = 0;
     } else {
-        strncpy(current_filename, filename, sizeof(current_filename) - 1);
         ensure_one_line();
         is_modified = 0;
     }
@@ -1241,10 +1253,13 @@ void load_file(const char *filename) {
 }
 
 void interactive_open(void) {
-    char filename[256];
+    char filename[QI_PATH_MAX];
     if (prompt_input("Enter filename to open (ESC to cancel): ", filename, sizeof(filename), 0, 1)) {
-        char path[256];
-        expand_home(filename, path, sizeof(path));
+        char path[QI_PATH_MAX];
+        if (!expand_home(filename, path, sizeof(path))) {
+            snprintf(status_msg, sizeof(status_msg), "Path is too long.");
+            return;
+        }
         FILE *fp = fopen(path, "r");
         if (fp) {
             fclose(fp);
@@ -1271,7 +1286,7 @@ void save_file(void) {
         struct stat st;
         /* Only create a backup if the original file already exists on disk */
         if (stat(current_filename, &st) == 0) {
-            char bak_filename[300];
+            char bak_filename[QI_PATH_MAX + 8];
             snprintf(bak_filename, sizeof(bak_filename), "%s.bak", current_filename);
 
             struct stat bak_st;
@@ -1320,7 +1335,7 @@ void save_file(void) {
             fprintf(fp, "%s\n", lines[i]);
         }
         fclose(fp);
-        char swp_filename[300];
+        char swp_filename[QI_PATH_MAX + 8];
         snprintf(swp_filename, sizeof(swp_filename), ".%s.swp", current_filename);
         unlink(swp_filename);
         is_modified = 0;
@@ -1346,20 +1361,25 @@ void save_as_file(void) {
         return;
     }
 
-    char new_filename[256];
+    char new_filename[QI_PATH_MAX];
     if (!prompt_input("Save As: ", new_filename, sizeof(new_filename), 0, 1)) {
         snprintf(status_msg, sizeof(status_msg), "Save As cancelled.");
+        return;
+    }
+    char path[QI_PATH_MAX];
+    if (!expand_home(new_filename, path, sizeof(path))) {
+        snprintf(status_msg, sizeof(status_msg), "Path is too long.");
         return;
     }
 
     /* Clean old swap file if saving over previous file path */
     if (strcmp(current_filename, "untitled.txt") != 0) {
-        char old_swp[300];
+        char old_swp[QI_PATH_MAX + 8];
         snprintf(old_swp, sizeof(old_swp), ".%s.swp", current_filename);
         unlink(old_swp);
     }
 
-    expand_home(new_filename, current_filename, sizeof(current_filename));
+    snprintf(current_filename, sizeof(current_filename), "%s", path);
 
     syntax_set_file(current_filename);
     syntax_scan(lines, line_count);
@@ -1369,7 +1389,7 @@ void save_as_file(void) {
 
 void auto_save(void) {
     if (read_only_mode) return;
-    char swp_filename[300];
+    char swp_filename[QI_PATH_MAX + 8];
     snprintf(swp_filename, sizeof(swp_filename), ".%s.swp", current_filename);
     FILE *fp = fopen(swp_filename, "w");
     if (fp) {
