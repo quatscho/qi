@@ -4,7 +4,7 @@
 
 **qi** (pronounced *key*) is a lightweight, ncurses-based terminal text editor written in C. It targets macOS and Linux and emphasises simplicity, low memory use, and support for files of any size.
 
-- **Current version**: 1.1.98
+- **Current version**: 1.1.99
 - **License**: GPL v3 (as of v1.1.9; earlier versions are proprietary)
 - **Author**: Christopher Camacho
 - **Repository**: https://github.com/quatscho/qi
@@ -49,7 +49,7 @@
 
 | Symbol | Value / Type | Purpose |
 |---|---|---|
-| `VERSION` | `"1.1.98"` | Version string shown in title bar and `--version` |
+| `VERSION` | `"1.1.99"` | Version string shown in title bar and `--version` |
 | `TAB_STOP` | 8 | Columns between tab stops, counted from the left edge of the text area |
 | `MAX_LINE_LEN` | 512 | Growth cap: `growth_capped()` stops a line still under it from crossing it, while a line already past it keeps taking edits |
 | `MAX_UNDO` / `UNDO_CAP` | 500 | Undo/redo ring buffer capacity |
@@ -207,7 +207,7 @@ The help window is a scrollable ncurses popup. The top border uses `ACS_RTEE` (`
 - **Path completion**: `prompt_input()` takes a `complete` flag that only Ctrl+O and Save As set. Tab completes the name after the last `/` against that directory: the whole name when it is unique, otherwise the longest common prefix, with up to `PATH_CAND_MAX` candidates listed on the row above the prompt. Directories keep a trailing `/` so the next Tab descends; hidden entries only match when the name starts with `.`; a Tab with no candidate just beeps. The first ESC dismisses a visible list and leaves the prompt standing, a second ESC cancels. A leading `~` (alone or before a slash) is `$HOME` (`expand_home()`): the prompt keeps the short form and only the filesystem sees the expanded path, both while completing and when the name is opened or saved. `~user` is not expanded.
 - **Search highlighting**: `collect_find_hits()` fills `find_hits[]` (up to `MAX_FIND_HITS`, in line/column order) and `draw_screen()` paints them: every hit with `PAIR_FIND`, the current one with `PAIR_FIND_CUR`. `find_text()` steps through them (the accepted hit stays marked); `replace_text()` uses the same list, marks the match it is asking about, and drops a line's hits once that line has been rewritten. Any edit, undo, redo or file load clears them (`clear_find_hits()`); ESC or a cancelled replace clears them without leaving a marker. A scan that could not cover everything says so rather than stopping silently: `find_hits_capped` is set when the list filled with lines still unread (or a further match in the last line read), which prints the count as `500+`. Line length is not one of those limits: `ci_find()` compares as it scans, so a line loaded longer than `MAX_LINE_LEN` (which only caps growth by typing) is searched to its end, and `replace_text()` rebuilds such a line in a buffer sized for the whole result. `replace_text()` rescans each line itself instead of walking the hit list and, because replacement is **not** capped at 500, the hit list reaches it only as a missing highlight: a match beyond it gets `(not highlighted: past the first 500)` on its confirm line while every match is still replaced.
 - **External file change detection**: `stat()` is called each main loop iteration; if `st_mtime` differs from `file_mtime`, the user is prompted to reload.
-- **SIGTERM / SIGHUP**: Handler sets `got_fatal_signal`; main loop saves if modified and exits cleanly.
+- **SIGTERM / SIGHUP**: Handler sets `got_fatal_signal`; the main loop checks it right after `getch()` and saves if modified before exiting. Both are installed with `sigaction()` and no `SA_RESTART`, so the read waiting for a key returns straight away: with `signal()` the read resumed and the flag went unread until the next keypress, leaving an idle editor running after its terminal had gone.
 - **Bracketed paste**: Enabled via `\033[?2004h`; `is_pasting` flag suppresses per-character undo records during paste.
 - **Mouse**: `BUTTON1_PRESSED` for click-to-position; `BUTTON4_PRESSED` / `BUTTON5_PRESSED` for scroll wheel. Terminal native selection requires Shift+click (ncurses captures unmodified mouse events). A click maps through the same geometry as cursor motion (`line_display_rows()` and `byte_at_display()`), so it lands on a wrapped row where Down would and, inside a wide character, on that character's first byte.
 - **Backup**: When `-b` is set, `save_file()` copies the existing file to `filename.bak` before writing. Checks for existing `.bak` before overwriting.

@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.98 (2026)
+ * Version: 1.1.99 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -36,7 +36,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.98"
+#define VERSION "1.1.99"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -3200,8 +3200,14 @@ int main(int argc, char *argv[]) {
      * defined and the terminal sends scroll-down as a separate button. */
     mousemask(ALL_MOUSE_EVENTS, NULL);
 
-    signal(SIGTERM, fatal_signal_handler);
-    signal(SIGHUP,  fatal_signal_handler);
+    /* Flags stay zero, so no SA_RESTART: the read waiting for a key must come
+     * back, or the flag the handler sets goes unread until someone types. */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = fatal_signal_handler;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGHUP,  &sa, NULL);
 
     tracker_init(1024, 1);
 

@@ -50,6 +50,16 @@ saved_line() { head -1 "$TMP/buf.txt" | tr -d '\012'; }
 char()  { $Q send-keys -t t -H "$1"; sleep 0.4; }     # a control key by code
 find_in() { char 06; $Q send-keys -t t -l "$1"; sleep 0.3; char 0d; sleep "${2:-1.2}"; }
 
+# The editor's PID inside the pane: tmux may leave its shell in place, so fall
+# back to the pane's own PID when the command was exec'd away.
+editor_pid() {
+    pp=$($Q list-panes -t t -F '#{pane_pid}')
+    child=$(pgrep -P "$pp" 2>/dev/null | head -1)
+    printf '%s\n' "${child:-$pp}"
+}
+# 1 while the editor is still up, 0 once it has exited.
+alive() { if $Q has-session -t t 2>/dev/null; then echo 1; else echo 0; fi; }
+
 check() { # name, expected, actual
     if [ "$2" = "$3" ]; then
         printf 'ok   %s\n' "$1"
@@ -472,6 +482,32 @@ says "and one under the cap still refuses to grow past it" "Line too long."
 char 13
 check "leaving that line as it was" 511 \
     "$(sed -n 1p "$TMP/buf.txt" | tr -d '\012' | wc -c | tr -d ' ')"
+
+# ---- 22. A signal reaches an editor that is waiting for a key ----------
+# The handler only sets a flag, which the loop checks right after the read,
+# but signal() installed that handler with SA_RESTART, so the read resumed and
+# the flag went unread until the next keypress: after a closing SIGHUP the
+# editor was left running on a terminal nobody was reading.
+start "printf 'one\ntwo\n'"
+$Q send-keys -t t -l "X"; sleep 0.4
+kill -TERM "$(editor_pid)"
+sleep 1.2
+check "SIGTERM ends an idle editor" 0 "$(alive)"
+check "and the modified buffer is saved on the way out" "Xone" "$(saved_line)"
+
+start "printf 'one\ntwo\n'"
+kill -TERM "$(editor_pid)"
+sleep 1.2
+check "SIGTERM ends an editor with nothing to save" 0 "$(alive)"
+check "leaving an unmodified file as it was" "one" "$(saved_line)"
+
+# SIGHUP is the one a closing terminal sends.
+start "printf 'one\ntwo\n'"
+$Q send-keys -t t -l "X"; sleep 0.4
+kill -HUP "$(editor_pid)"
+sleep 1.2
+check "SIGHUP ends the editor too" 0 "$(alive)"
+check "and saves the buffer" "Xone" "$(saved_line)"
 
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
