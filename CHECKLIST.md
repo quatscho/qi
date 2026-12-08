@@ -13,4 +13,4 @@ review the change with fresh eyes and commit it with the tarball regenerated.
 - [x] 7. The keyboard selection never arrives inside tmux — 1.1.101 (`c1a26be`)
 - [x] 8. Search is forward-only, case-blind, not whole-word, and cannot repeat — 1.1.102 (`662ae01`)
 - [x] 9. Paths are silently truncated at 256 bytes — current_filename, prompts and .swp names — 1.1.103
-- [ ] 10. No horizontal no-wrap mode — qi always hard-wraps long lines
+- [x] 10. No horizontal no-wrap mode — qi always hard-wraps long lines — 1.1.104

@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.103 (2026)
+ * Version: 1.1.104 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -40,7 +40,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.103"
+#define VERSION "1.1.104"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -118,6 +118,10 @@ int scroll_y = 0;
 /* Display row of scroll_y shown at the top of the text area, so a line taller
  * than the window can be scrolled within itself. */
 static int scroll_row = 0;
+/* 0 = each line takes one row and the view scrolls sideways by scroll_x
+ * display columns instead of wrapping (F6). */
+static int wrap_long_lines = 1;
+static int scroll_x = 0;
 char current_filename[QI_PATH_MAX] = "untitled.txt";
 char status_msg[1024] = "";
 /* What the status row showed last and when that text first appeared: a message
@@ -421,7 +425,37 @@ static int take_glyph(const char *s, int len, int j, int *row, int *cell, int w,
     return cw;
 }
 
+/* Display column of byte `col` with the wrap off: tabs are measured from the
+ * left edge of the line, and nothing moves to a second row. */
+static int line_display_col(int idx, int col) {
+    const char *s = lines[idx];
+    int len = (int)strlen(s), j = 0, cell = 0;
+    for (; j < col && j < len; ) {
+        int clen, cw = glyph_at(s, len, j, &clen);
+        if (s[j] == '\t') cw = tab_cells(cell);
+        cell += cw;
+        j += clen;
+    }
+    return cell;
+}
+
+/* Byte nearest display column `dcol` with the wrap off, or the line's end when
+ * that column lies past the text. */
+static int line_byte_at_col(int idx, int dcol) {
+    const char *s = lines[idx];
+    int len = (int)strlen(s), j = 0, cell = 0;
+    while (j < len) {
+        int clen, cw = glyph_at(s, len, j, &clen);
+        if (s[j] == '\t') cw = tab_cells(cell);
+        if (cell + cw > dcol) return j;
+        cell += cw;
+        j += clen;
+    }
+    return j;
+}
+
 static int line_display_rows(int idx) {
+    if (!wrap_long_lines) return 1;
     const char *s = lines[idx];
     int len = (int)strlen(s), w = text_cols();
     int j = 0, row = 0, cell = 0;
@@ -436,6 +470,11 @@ static int line_display_rows(int idx) {
 
 /* Display row and column of byte `col` within line `idx`. */
 static void display_pos(int idx, int col, int *row, int *dcol) {
+    if (!wrap_long_lines) {
+        if (row)  *row  = 0;
+        if (dcol) *dcol = line_display_col(idx, col);
+        return;
+    }
     const char *s = lines[idx];
     int len = (int)strlen(s), w = text_cols();
     int j = 0, r = 0, cell = 0;
@@ -458,6 +497,7 @@ static void display_pos(int idx, int col, int *row, int *dcol) {
 /* Byte index of the character nearest display (row, dcol) in line `idx`, or
  * the end of the line when that position lies past the text. */
 static int byte_at_display(int idx, int row, int dcol) {
+    if (!wrap_long_lines) return line_byte_at_col(idx, dcol);
     const char *s = lines[idx];
     int len = (int)strlen(s), w = text_cols();
     int j = 0, r = 0, cell = 0;
@@ -554,6 +594,25 @@ static void keep_cursor_in_view(int margin) {
 
 /* Cursor motion keeps three rows of context around the cursor. */
 static void scroll_into_view(void) { keep_cursor_in_view(3); }
+
+/* With the wrap off the view scrolls sideways instead of down: keep the cursor
+ * inside the text area, three columns clear of the edges when there is room,
+ * without scrolling past the end of its line. Every frame calls this, so no
+ * key or jump can leave the cursor off the right edge. */
+static void clamp_scroll_x(void) {
+    if (wrap_long_lines || text_cols() < 2) { scroll_x = 0; return; }
+    int margin = (text_cols() > 12) ? 3 : 0;
+    int dcol, width;
+    display_pos(current_line, cursor_x, NULL, &dcol);
+    width = line_display_col(current_line, (int)strlen(lines[current_line]));
+
+    if (dcol - scroll_x < margin) scroll_x = dcol - margin;
+    else if (dcol - scroll_x > text_cols() - margin - 1)
+        scroll_x = dcol - (text_cols() - margin - 1);
+
+    if (scroll_x > width - text_cols() + 1) scroll_x = width - text_cols() + 1;
+    if (scroll_x < 0) scroll_x = 0;
+}
 
 /* Page by display rows, holding the cursor's screen row so a page moves the
  * view rather than dragging the cursor to an edge. */
@@ -1239,7 +1298,8 @@ void load_file(const char *filename) {
         free(buf);
         fclose(fp);
         ensure_one_line();
-        scroll_y = 0; scroll_row = 0; current_line = 0; cursor_x = 0; is_modified = 0;
+        scroll_y = 0; scroll_row = 0; scroll_x = 0;
+        current_line = 0; cursor_x = 0; is_modified = 0;
     } else {
         ensure_one_line();
         is_modified = 0;
@@ -1475,6 +1535,7 @@ static void draw_glyph(const char *s, int j, int clen, int cw) {
 
 void draw_screen(void) {
     update_bracket_match();
+    clamp_scroll_x();
 
     move(0, 0); clrtoeol();
     attron(COLOR_PAIR(PAIR_YELLOW));
@@ -1518,10 +1579,17 @@ void draw_screen(void) {
         char *line = lines[file_line_index];
         int len = strlen(line);
         /* The first line can be scrolled into, so start at the byte its top
-         * visible row begins with. */
-        int start_byte = (file_line_index == scroll_y)
+         * visible row begins with; with the wrap off every line starts at the
+         * column the view is scrolled to. */
+        int start_byte, overhang = 0;
+        if (wrap_long_lines) {
+            start_byte = (file_line_index == scroll_y)
                              ? byte_at_display(file_line_index, scroll_row, 0)
                              : 0;
+        } else {
+            start_byte = line_byte_at_col(file_line_index, scroll_x);
+            overhang = scroll_x - line_display_col(file_line_index, start_byte);
+        }
         int current_phys_row = physical_row;
         int current_phys_col = gutter_width;
 
@@ -1537,21 +1605,35 @@ void draw_screen(void) {
         int fh = 0;   /* advances through the search hits on this line */
         while (fh < find_hit_count && find_hits[fh].line < file_line_index) fh++;
         int j = start_byte;
+        if (overhang > 0 && j < len) {
+            /* The glyph at the left edge is cut in half: draw the cells that
+             * remain, blank, so every glyph after it keeps its column. */
+            int clen, cw = glyph_at(line, len, j, &clen);
+            if (line[j] == '\t') cw = tab_cells(scroll_x - overhang);
+            for (int k = overhang; k < cw; k++) printw(" ");
+            current_phys_col += cw - overhang;
+            j += clen;
+        }
         while (j < len) {
             int clen, cw = glyph_at(line, len, j, &clen);
             /* Measure a tab from the column it starts at, as take_glyph() does. */
             if (line[j] == '\t') cw = tab_cells(current_phys_col - gutter_width);
 
             /* Wrap before a glyph that would not fit the rest of the row, so
-             * the marker column stays empty for the '>' and no glyph is split. */
+             * the marker column stays empty for the '>' and no glyph is split.
+             * With the wrap off the rest of the line is simply to the right. */
             if (current_phys_col + cw > wrap_col) {
                 attron(A_DIM);
                 mvaddch(current_phys_row, wrap_col, '>');
                 attroff(A_DIM);
+                if (!wrap_long_lines) break;
                 current_phys_row++; current_phys_col = gutter_width;
                 if (current_phys_row < 2 + max_displayable_lines) {
-                    move(current_phys_row, current_phys_col);
+                    /* The whole row: a continuation row must not keep the
+                     * gutter number of the line that used to be drawn here. */
+                    move(current_phys_row, 0);
                     clrtoeol();
+                    move(current_phys_row, current_phys_col);
                 } else break;
                 if (line[j] == '\t') cw = tab_cells(0);   /* a full stop, new row */
             }
@@ -1707,7 +1789,7 @@ void draw_screen(void) {
     }
 
     int cursor_physical_row = 2 + cursor_screen_row();
-    int cursor_physical_col = gutter_cols() + cursor_dcol;
+    int cursor_physical_col = gutter_cols() + cursor_dcol - scroll_x;
 
     if (cursor_physical_row < LINES - 2) move(cursor_physical_row, cursor_physical_col);
     else move(LINES - 3, COLS - 1);
@@ -2875,6 +2957,7 @@ void show_help_window(void) {
         { "F3",            "Toggle Read-Only Mode",      0 },
         { "F4",            "Toggle gutter / col-81",     0 },
         { "F5",            "Toggle syntax highlight",    0 },
+        { "F6",            "Toggle line wrap",            0 },
         { "Ctrl+X",        "Toggle Overwrite Mode",      0 },
         { "Ctrl+?",        "This help screen",           0 },
         { "Alt/Opt+A",     "Show About dialog",          0 },
@@ -2989,7 +3072,7 @@ static void handle_mouse_event(void) {
                     int first = (i == scroll_y) ? scroll_row : 0;
                     int vrows = line_display_rows(i) - first;
                     if (click_row < phys + vrows) {
-                        int col_within = click_col - gw_m;
+                        int col_within = click_col - gw_m + scroll_x;
                         if (col_within < 0) col_within = 0;
                         int new_cx = byte_at_display(i, first + (click_row - phys),
                                                      col_within);
@@ -3718,6 +3801,13 @@ int main(int argc, char *argv[]) {
         else if (ch == KEY_F(5)) {
             syntax_highlight_enabled = !syntax_highlight_enabled;
             snprintf(status_msg, sizeof(status_msg), "Syntax highlighting %s.", syntax_highlight_enabled ? "on" : "off");
+        }
+        else if (ch == KEY_F(6)) {
+            wrap_long_lines = !wrap_long_lines;
+            scroll_row = 0;   /* the old row count no longer means anything */
+            scroll_into_view();
+            snprintf(status_msg, sizeof(status_msg), "Line wrap %s.",
+                     wrap_long_lines ? "on" : "off");
         }
         else if (ch == CTRL_KEY('n')) {
             if (read_only_mode) {

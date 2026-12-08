@@ -798,6 +798,30 @@ char 13                                    # save
 says "a path past 255 bytes still saves" "Saved successfully to"
 wrote "the edit landed in the file the long path names" "$longfile" 1 "Xone"
 
+# ---- 26. F6 puts each line on one row and scrolls sideways -------------
+# 200 'a's and two short lines: with the wrap off the long line is cut at the
+# right edge and the short lines follow it directly, and End scrolls the view
+# sideways to show the cursor instead of wrapping the line down a row.
+start "awk 'BEGIN { s = \"\"; for (i = 0; i < 200; i++) s = s \"a\"; print s; print \"second\"; print \"third\" }'"
+row_has "with the wrap on the long line runs down the rows below it" 5 "second"
+keys F6
+says "F6 turns the line wrap off" "Line wrap off."
+row_has "the next line is one row down, not below the wrapped text" 4 "second"
+check "a line cut at the edge is marked" ">" "$(row 3 | cut -c120 | tr -d ' ')"
+char 05                                    # Ctrl+E: end of the long line
+says "the end of a long line is reachable without wrapping" "Col: 201"
+check "the cursor stays in the text area when the view scrolls" 1 \
+    "$([ "$(cursor_col)" -ge 4 ] && [ "$(cursor_col)" -le 118 ] && echo 1 || echo 0)"
+char 01                                    # Ctrl+A: back to the first column
+says "coming back scrolls the view home again" "Col: 1"
+keys F6
+says "F6 turns the line wrap back on" "Line wrap on."
+row_has "the rows wrap again" 4 "aaaa"
+check "a row that is no longer a continuation keeps no gutter number" 0 \
+    "$(row 4 | cut -c1-2 | grep -c '[0-9]')"
+char 13                                    # save
+saved_len "the long line was never edited" 1 200
+
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
     exit 1
