@@ -483,3 +483,42 @@
 ## v1.1.91
 - Commit `3b24bca`: 1.1.91: count back a screen in rows for Ctrl+B
 
+## v1.1.92
+- Commit `9da9029`: 1.1.92: search and replace whole lines, however long
+
+## v1.1.93
+- Commit `d13ad26`: 1.1.93: let a status message expire on its own
+
+## v1.1.94
+- Commit `12d57c3`: 1.1.94: mark every wrapped row, wide glyphs included
+
+## v1.1.95
+- Commit `f035cb1`: 1.1.95: make the trailing-whitespace trim opt-in
+
+## v1.1.96
+- Commit `1eff1d6`: 1.1.96: measure and draw tabs by one rule
+
+## v1.1.97
+- Commit `e13e10b`: 1.1.97: report Col: as the column the cursor is drawn in
+
+## v1.1.98
+- Commit `34f1a27`: 1.1.98: let a line past MAX_LINE_LEN keep taking edits
+
+## v1.1.99
+- Commit `153e079`: 1.1.99: let a signal reach an editor waiting for a key
+
+## v1.1.100
+- Commit `60bad37`: 1.1.100: let the keyboard select text for the clipboard
+
+## v1.1.101
+- Commit `c1a26be`: 1.1.101: let the keyboard select text inside tmux, and say so in the help
+
+## v1.1.102
+- Commit `662ae01`: 1.1.102: find backward, by case and whole word, and repeat
+
+## v1.1.103
+- Commit `42de84f`: 1.1.103: keep a whole path instead of cutting it at 256 bytes
+
+## v1.1.104
+- Commit `84fc1b0`: 1.1.104: let F6 turn the wrap off and scroll long lines sideways
+
