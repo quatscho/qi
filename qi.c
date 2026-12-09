@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.107 (2026)
+ * Version: 1.1.108 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -44,7 +44,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.107"
+#define VERSION "1.1.108"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -228,28 +228,28 @@ static void fatal_signal_handler(int sig) {
     got_fatal_signal = 1;
 }
 
-/* A fatal signal is waiting: save what is unsaved and leave, the way the main
- * loop does when it sees the flag. This is called from a prompt or a popup,
- * where the main loop is not running, so nothing else would ever look. */
-static int leaving_now = 0;
-static void leave_on_signal(void) {
-    leaving_now = 1;
-    if (is_modified && !read_only_mode) save_file();
+/* Leave the terminal as the editor found it: bracketed paste off, curses down. */
+static void restore_terminal(void) {
     printf("\033[?2004l");
     fflush(stdout);
     endwin();
-    exit(0);
 }
 
-/* One blocking key from a prompt or a popup. A signal interrupts this read,
- * so the flag is checked straight after it. */
+/* One blocking key from a prompt or a popup. The main loop checks
+ * got_fatal_signal itself, but it is not running here, so this is where a
+ * SIGTERM or SIGHUP would otherwise go unread: the read is interrupted, and
+ * the key that comes back is the last thing the editor does. */
 static int wait_key(WINDOW *w) {
-    /* A prompt that the save itself opens must not block: the terminal is
-     * already gone, so it closes at once and the save finishes. */
-    if (leaving_now) return 27;
+    /* Set while the editor is leaving, so a prompt that the save itself opens
+     * closes at once instead of blocking on a terminal that has gone. */
+    static int leaving = 0;
+    if (leaving) return 27;
     int ch = wgetch(w);
-    if (got_fatal_signal) leave_on_signal();
-    return ch;
+    if (!got_fatal_signal) return ch;
+    leaving = 1;
+    if (is_modified && !read_only_mode) save_file();
+    restore_terminal();
+    exit(0);
 }
 
 /* ---------- Viewport / Layout Helpers ---------- */
@@ -4070,9 +4070,6 @@ int main(int argc, char *argv[]) {
     for (int i = 0; i < line_count; i++) free(lines[i]);
     free(lines);
 
-    printf("\033[?2004l");
-    fflush(stdout);
-
-    endwin();
+    restore_terminal();
     return 0;
 }
