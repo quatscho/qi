@@ -964,6 +964,40 @@ find_in one                               # a match walk left open
 says "the match walk is up" "Match 1 of 1"
 leaves_with_it "the match walk leaves with the terminal"
 
+# ---- 31. A resized terminal redraws at once, with the cursor in view ------
+# The resize itself wakes the read and a frame is drawn at the new size, but
+# the view stayed where it was: a shorter window left the cursor rows below the
+# last one, where it sat until a key moved it, and the prompt row stayed on the
+# old last row, off the screen.  Each check names the row it must land on, so a
+# frame drawn at the old size cannot pass it.
+start "seq 1 60 | sed 's/^/line /'"
+char 02                                    # Ctrl+B: the cursor to line 60
+says "the cursor is on the last line" "Ln: 60"
+
+# 120x29 -> 60x12: the last text row is row 9, and the status row is row 11.
+$Q resize-window -t t -x 60 -y 12
+await 5 row_has_q 9 "line 60"
+row_has "a shorter window brings the cursor back into view" 9 "line 60"
+row_has "and the status row is drawn on the new last row" 11 "Ln: 60"
+
+# Back to 120x29: the status row is row 28 again.
+$Q resize-window -t t -x 120 -y 29
+await 5 row_has_q 28 "Ln: 60"
+row_has "a taller window draws at the new size" 28 "Ln: 60"
+
+# The prompt sits on the last row, and that row moves with the window: it is
+# drawn again at the new one instead of staying where it was.
+char 0f                                    # Ctrl+O
+says "the Open prompt is up" "Enter filename to open"
+$Q resize-window -t t -x 90 -y 18
+sleep 0.5
+$Q resize-window -t t -x 120 -y 29
+await 5 row_has_q 28 "Enter filename to open"
+row_has "a resize under the prompt puts it on the new last row" 28 \
+    "Enter filename to open"
+row_lacks "and takes it off the row it was on" 17 "Enter filename to open"
+char 1b
+
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
     exit 1

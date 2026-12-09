@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.110 (2026)
+ * Version: 1.1.111 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -44,7 +44,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.110"
+#define VERSION "1.1.111"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -629,6 +629,16 @@ static void keep_cursor_in_view(int margin) {
 /* Cursor motion keeps three rows of context around the cursor. */
 static void scroll_into_view(void) { keep_cursor_in_view(3); }
 
+/* The window changed size.  ncurses has already moved LINES and COLS with it
+ * and the read came back with KEY_RESIZE, so paint the whole screen again
+ * rather than leave rows from the old size, and pull the view back to the
+ * cursor: a shorter window can leave it rows below the last one. */
+static void redraw_after_resize(void) {
+    clear();
+    keep_cursor_in_view(0);
+    draw_screen();
+}
+
 /* With the wrap off the view scrolls sideways instead of down: keep the cursor
  * inside the text area, three columns clear of the edges when there is room,
  * without scrolling past the end of its line. Every frame calls this, so no
@@ -917,6 +927,14 @@ static int prompt_input(const char *prompt, char *buf, size_t buf_size,
 
     while (idx < (int)buf_size - 1) {
         int ch = wait_key(stdscr);
+        /* The window changed size under the prompt.  The candidate list went
+         * with the old screen, so the next Tab fills it again. */
+        if (ch == KEY_RESIZE) {
+            path_cands_visible = 0;
+            redraw_after_resize();
+            draw_prompt_line(prompt, buf);
+            continue;
+        }
         if (ch == 27) {
             /* Intercept bracketed paste mode sequences */
             nodelay(stdscr, TRUE);
@@ -3741,6 +3759,12 @@ int main(int argc, char *argv[]) {
             break;
         }
         if (ch == ERR) continue;
+        /* A resize is not a key: it keeps the selection, redraws, and never
+         * reaches the handlers. */
+        if (ch == KEY_RESIZE) {
+            redraw_after_resize();
+            continue;
+        }
         /* A mouse report brings its own selection; every other key has to ask
          * for one back by being a shift motion. */
         sel_drop = (ch == KEY_MOUSE) ? 0 : 1;
