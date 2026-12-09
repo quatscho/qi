@@ -533,3 +533,6 @@
 
 ## v1.1.108
 - Commit `8ff43b9`: 1.1.108: fold the prompt signal check into one function
+
+## v1.1.109
+- Commit `c06ddb8`: 1.1.109: highlight JSON, YAML, HTML/XML, Go and SQL
