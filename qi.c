@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.111 (2026)
+ * Version: 1.1.112 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -44,7 +44,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.111"
+#define VERSION "1.1.112"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -2684,11 +2684,16 @@ static char *run_command(const char *cmd, size_t *out_len) {
 /* A variant of prompt_input() that draws the prompt inside a WINDOW * on the
  * given row, rather than on the stdscr status bar.  Supports backspace, ESC,
  * Enter, and the same whole-sequence UTF-8 reader as prompt_input().  Returns
- * 1 if the user confirmed, 0 if they pressed ESC. */
+ * 1 if the user confirmed, 0 if they pressed ESC, and -1 if the window was
+ * resized: the caller owns the window, so it must build it again, and buf
+ * still holds what was typed so the caller can offer it anew. */
 static int prompt_input_win(WINDOW *w, int row, int col, int max_w,
                             const char *prompt, char *buf, size_t buf_size) {
-    int idx = 0;   /* byte length of buf */
-    buf[0] = '\0';
+    /* Text already in buf is offered again, which is how the command window
+     * keeps the command that was on screen when the size changed. */
+    size_t pre = strlen(buf);
+    if (pre > buf_size - 1) pre = buf_size - 1;
+    int idx = (int)pre;   /* byte length of buf */
     int plen = (int)strlen(prompt);
     /* Visible field width — stays strictly inside the border.
      * col is the left margin (e.g. 2), so the field must end before
@@ -2729,6 +2734,10 @@ static int prompt_input_win(WINDOW *w, int row, int col, int max_w,
 
     while (idx < (int)buf_size - 1) {
         int ch = wait_key(w);
+        /* The box this prompt lives in belongs to the caller.  A resize
+         * leaves it the wrong size, so the caller must build it again;
+         * -1 says so, and no other return value does. */
+        if (ch == KEY_RESIZE) return -1;
         if (ch == 27) {
             /* Drain any escape sequence */
             nodelay(w, TRUE);
@@ -2831,27 +2840,33 @@ static void draw_dim_text(WINDOW *w, int row, const char *text) {
 void show_command_window(const char *prefill) {
     int git_mode = (strncmp(prefill, "git ", 4) == 0);
 
-    /* Window dimensions: 80% wide, 70% tall, min 40x12 */
-    int win_w = (COLS  * 4) / 5;  if (win_w < 40) win_w = 40;
-    int win_h = (LINES * 7) / 10; if (win_h < 12) win_h = 12;
-    if (win_w > COLS  - 2) win_w = COLS  - 2;
-    if (win_h > LINES - 2) win_h = LINES - 2;
-    int start_y = (LINES - win_h) / 2;
-    int start_x = (COLS  - win_w) / 2;
-
-    WINDOW *cw = newwin(win_h, win_w, start_y, start_x);
-    keypad(cw, TRUE);
-
-    /* Output area: rows 1..(win_h-4), prompt on row (win_h-2) */
-    int body_h   = win_h - 4;  /* rows available for output */
-    int prompt_y = win_h - 2;
-    int inner_w  = win_w - 4;  /* usable width inside the border */
-
     char  *out_buf   = NULL;   /* heap buffer from run_command() */
     char **out_lines = NULL;   /* array of line pointers into out_buf */
     int    out_count = 0;      /* number of output lines */
     int    scroll    = 0;      /* first visible output line */
     int    ran       = 0;      /* 1 after a command has been run */
+    char   typed[512] = "";    /* the command on screen when it was resized */
+
+    int win_w, win_h, start_y, start_x, body_h, prompt_y, inner_w;
+    WINDOW *cw;
+
+cmd_build:                     /* also reached again when the size changes */
+    /* Window dimensions: 80% wide, 70% tall, min 40x12 */
+    win_w = (COLS  * 4) / 5;  if (win_w < 40) win_w = 40;
+    win_h = (LINES * 7) / 10; if (win_h < 12) win_h = 12;
+    if (win_w > COLS  - 2) win_w = COLS  - 2;
+    if (win_h > LINES - 2) win_h = LINES - 2;
+    start_y = (LINES - win_h) / 2;
+    start_x = (COLS  - win_w) / 2;
+
+    cw = newwin(win_h, win_w, start_y, start_x);
+    if (!cw) goto cmd_done;
+    keypad(cw, TRUE);
+
+    /* Output area: rows 1..(win_h-4), prompt on row (win_h-2) */
+    body_h   = win_h - 4;  /* rows available for output */
+    prompt_y = win_h - 2;
+    inner_w  = win_w - 4;  /* usable width inside the border */
 
     for (;;) {
         draw_cmd_frame(cw, win_w, git_mode ? " GIT " : " COMMAND ", 1);
@@ -2891,12 +2906,19 @@ void show_command_window(const char *prefill) {
         wrefresh(cw);
 
         /* Prompt — collect command */
-        char new_cmd[512] = "";
-        if (prefill && *prefill && !ran)
-            snprintf(new_cmd, sizeof(new_cmd), "%s", prefill);
+        char new_cmd[512];
+        const char *seed = typed[0] ? typed : (ran ? NULL : prefill);
+        snprintf(new_cmd, sizeof(new_cmd), "%s", seed ? seed : "");
 
         int confirmed = prompt_input_win(cw, prompt_y, 2, inner_w,
                                          "> ", new_cmd, sizeof(new_cmd));
+        if (confirmed < 0) {       /* the size changed under the prompt */
+            snprintf(typed, sizeof(typed), "%s", new_cmd);
+            delwin(cw);
+            redraw_after_resize();
+            goto cmd_build;
+        }
+        typed[0] = '\0';           /* the text is used or dropped now */
         if (!confirmed && new_cmd[0] == '\0') {
             /* ESC with empty buffer — close */
             break;
@@ -2914,7 +2936,13 @@ void show_command_window(const char *prefill) {
                 draw_cmd_frame(cw, win_w, " GIT ", 0);
                 draw_dim_text(cw, 2, "Path to stage (e.g. .  qi.c  subdir/file.c):");
                 wrefresh(cw);
-                if (prompt_input_win(cw, 4, 2, inner_w, "add: ", path, sizeof(path)) && path[0]) {
+                int got = prompt_input_win(cw, 4, 2, inner_w, "add: ", path, sizeof(path));
+                if (got < 0) {
+                    delwin(cw);
+                    redraw_after_resize();
+                    goto cmd_build;
+                }
+                if (got && path[0]) {
                     snprintf(new_cmd, sizeof(new_cmd), "git add %s", path);
                 } else {
                     prefill = "git ";
@@ -2928,7 +2956,13 @@ void show_command_window(const char *prefill) {
                 draw_cmd_frame(cw, win_w, " GIT ", 0);
                 draw_dim_text(cw, 2, "Enter commit message (ESC to cancel):");
                 wrefresh(cw);
-                if (prompt_input_win(cw, 4, 2, inner_w, "msg: ", msg, sizeof(msg)) && msg[0]) {
+                int got = prompt_input_win(cw, 4, 2, inner_w, "msg: ", msg, sizeof(msg));
+                if (got < 0) {
+                    delwin(cw);
+                    redraw_after_resize();
+                    goto cmd_build;
+                }
+                if (got && msg[0]) {
                     snprintf(new_cmd, sizeof(new_cmd), "git commit -m \"%s\"", msg);
                 } else {
                     /* Cancelled */
@@ -2992,6 +3026,11 @@ void show_command_window(const char *prefill) {
             wrefresh(cw);
 
             int k = wait_key(cw);
+            if (k == KEY_RESIZE) {
+                delwin(cw);        /* and built again at the new size */
+                redraw_after_resize();
+                goto cmd_build;
+            }
             if (k == KEY_UP   || k == 'k') { if (scroll > 0) scroll--; }
             else if (k == KEY_DOWN || k == 'j') {
                 if (scroll + body_h - 1 < out_count) scroll++;
@@ -3021,18 +3060,22 @@ void show_command_window(const char *prefill) {
 cmd_done:
     free(out_buf);
     free(out_lines);
-    delwin(cw);
+    if (cw) delwin(cw);
     touchwin(stdscr);
     refresh();
 }
 
 void show_about_window(void) {
+    for (;;) {                     /* built again when the window is resized */
     int height = 15;
     int width = 60;
+    if (height > LINES) height = LINES;
+    if (width > COLS)   width  = COLS;
     int start_y = (LINES - height) / 2;
     int start_x = (COLS - width) / 2;
 
     WINDOW *about_win = newwin(height, width, start_y, start_x);
+    if (!about_win) return;
     box(about_win, 0, 0);
 
     wattron(about_win, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
@@ -3058,9 +3101,13 @@ void show_about_window(void) {
 
     wrefresh(about_win);
 
-    wait_key(about_win);
+    int ch = wait_key(about_win);
 
     delwin(about_win);
+    if (ch != KEY_RESIZE) break;
+    redraw_after_resize();
+    }
+
     touchwin(stdscr);
     refresh();
 }
@@ -3129,15 +3176,21 @@ void show_help_window(void) {
     };
     int total = (int)(sizeof(entries) / sizeof(entries[0]));
 
-    int win_h = 22, win_w = 46;
+        int win_h, win_w, inner_h, start_y, start_x;
+    int scroll = 0;
+    WINDOW *hw;
+
+help_build:                    /* also reached again when the size changes */
+    win_h = 22; win_w = 46;
     if (win_h > LINES - 2) win_h = LINES - 2;
-    int inner_h = win_h - 6;
-    int start_y = (LINES - win_h) / 2;
-    int start_x = (COLS  - win_w) / 2;
-    WINDOW *hw = newwin(win_h, win_w, start_y, start_x);
+    if (win_w > COLS)      win_w = COLS;
+    inner_h = win_h - 6;
+    start_y = (LINES - win_h) / 2;
+    start_x = (COLS  - win_w) / 2;
+    hw = newwin(win_h, win_w, start_y, start_x);
+    if (!hw) return;
     keypad(hw, TRUE);
 
-    int scroll = 0;
     for (;;) {
         werase(hw);
         box(hw, 0, 0);
@@ -3198,6 +3251,11 @@ void show_help_window(void) {
         wrefresh(hw);
 
         int ch = wait_key(hw);
+        if (ch == KEY_RESIZE) {
+            delwin(hw);        /* and built again at the new size */
+            redraw_after_resize();
+            goto help_build;
+        }
         if (ch == KEY_UP   || ch == 'k') { if (scroll > 0) scroll--; }
         else if (ch == KEY_DOWN || ch == 'j') { if (scroll + inner_h < total) scroll++; }
         else if (ch == KEY_PPAGE) { scroll -= inner_h; if (scroll < 0) scroll = 0; }
