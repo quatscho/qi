@@ -927,6 +927,43 @@ says "the LF file saves" "Saved successfully to"
 check "an LF file keeps bare LF endings" 0 "$(cr_count)"
 check "and the edit is in the file" "Xone" "$(crlf_line 1)"
 
+# ---- 30. A prompt or a popup leaves with its terminal --------------------
+# SIGTERM and SIGHUP were read by the main loop alone, so an editor sitting in
+# a prompt, in the match walk or in the help window stayed for ever once its
+# terminal went: every killed session of this suite left a process behind.
+no_process() { ! kill -0 "$1" 2>/dev/null; }
+leaves_with_it() { # name
+    _pid=$($Q list-panes -t t -F '#{pane_pid}')
+    $Q kill-session -t t 2>/dev/null
+    if [ -n "$_pid" ] && await 5 no_process "$_pid"; then
+        printf 'ok   %s\n' "$1"
+    else
+        printf 'FAIL %s (the editor is still running)\n' "$1"
+        fails=$((fails + 1))
+    fi
+}
+
+start "printf 'one\ntwo\n'"
+char 0f                                    # Ctrl+O
+says "the Open prompt is up" "Enter filename to open"
+leaves_with_it "the Open prompt leaves with the terminal"
+
+start "printf 'one\ntwo\n'"
+char 1f                                    # Ctrl+? opens the help window
+check "the help window is open" 1 "$(screen_has 'Help')"
+leaves_with_it "the help window leaves with the terminal"
+
+start "printf 'one\ntwo\n'"
+char 12                                    # Ctrl+R
+keys -l "one"; char 0d
+says "the replace prompt is up" "Replace with:"
+leaves_with_it "the replace prompt leaves with the terminal"
+
+start "printf 'one\ntwo\n'"
+find_in one                               # a match walk left open
+says "the match walk is up" "Match 1 of 1"
+leaves_with_it "the match walk leaves with the terminal"
+
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
     exit 1

@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.106 (2026)
+ * Version: 1.1.107 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -44,7 +44,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.106"
+#define VERSION "1.1.107"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -226,6 +226,30 @@ void save_as_file(void);
 static void fatal_signal_handler(int sig) {
     (void)sig;
     got_fatal_signal = 1;
+}
+
+/* A fatal signal is waiting: save what is unsaved and leave, the way the main
+ * loop does when it sees the flag. This is called from a prompt or a popup,
+ * where the main loop is not running, so nothing else would ever look. */
+static int leaving_now = 0;
+static void leave_on_signal(void) {
+    leaving_now = 1;
+    if (is_modified && !read_only_mode) save_file();
+    printf("\033[?2004l");
+    fflush(stdout);
+    endwin();
+    exit(0);
+}
+
+/* One blocking key from a prompt or a popup. A signal interrupts this read,
+ * so the flag is checked straight after it. */
+static int wait_key(WINDOW *w) {
+    /* A prompt that the save itself opens must not block: the terminal is
+     * already gone, so it closes at once and the save finishes. */
+    if (leaving_now) return 27;
+    int ch = wgetch(w);
+    if (got_fatal_signal) leave_on_signal();
+    return ch;
 }
 
 /* ---------- Viewport / Layout Helpers ---------- */
@@ -892,7 +916,7 @@ static int prompt_input(const char *prompt, char *buf, size_t buf_size,
     draw_prompt_line(prompt, "");
 
     while (idx < (int)buf_size - 1) {
-        int ch = getch();
+        int ch = wait_key(stdscr);
         if (ch == 27) {
             /* Intercept bracketed paste mode sequences */
             nodelay(stdscr, TRUE);
@@ -1374,7 +1398,7 @@ void load_file(const char *filename) {
             mvprintw(LINES - 1, 0, "Swap file detected for '%s'. Recover? (y/n): ", filename);
             clrtoeol();
             refresh();
-            int ch = getch();
+            int ch = wait_key(stdscr);
             if (ch == 'y' || ch == 'Y') {
                 target_file = swp_filename;
                 recovered = 1;
@@ -1440,7 +1464,7 @@ void interactive_open(void) {
             load_file(path);
         } else {
             mvprintw(LINES - 1, 0, "File not found! Press any key...");
-            clrtoeol(); refresh(); getch();
+            clrtoeol(); refresh(); wait_key(stdscr);
         }
     }
 }
@@ -1474,7 +1498,7 @@ void save_file(void) {
                 attroff(COLOR_PAIR(PAIR_RED) | A_BOLD);
                 refresh();
 
-                int confirm = getch();
+                int confirm = wait_key(stdscr);
                 if (confirm != 'y' && confirm != 'Y') {
                     snprintf(status_msg, sizeof(status_msg), "Save cancelled (backup overwrite declined).");
                     return;
@@ -2026,7 +2050,7 @@ static void find_step(const char *query, int backward, int repeat) {
                  idx + 1, find_hit_count, find_hits_capped ? "+" : "");
         draw_screen();
 
-        int ch = getch();
+        int ch = wait_key(stdscr);
         if (ch == 10 || ch == 13) {
             /* Keep the accepted match marked and drop the others. */
             find_hits[0] = find_hits[idx];
@@ -2148,7 +2172,7 @@ void replace_text(void) {
                                  : "");
                     draw_screen();
 
-                    int confirm = getch();
+                    int confirm = wait_key(stdscr);
                     if (confirm == 'y' || confirm == 'Y') {
                         do_replace = 1;
                     } else if (confirm == 'a' || confirm == 'A') {
@@ -2686,7 +2710,7 @@ static int prompt_input_win(WINDOW *w, int row, int col, int max_w,
     PIWIN_REDRAW();
 
     while (idx < (int)buf_size - 1) {
-        int ch = wgetch(w);
+        int ch = wait_key(w);
         if (ch == 27) {
             /* Drain any escape sequence */
             nodelay(w, TRUE);
@@ -2949,7 +2973,7 @@ void show_command_window(const char *prefill) {
 
             wrefresh(cw);
 
-            int k = wgetch(cw);
+            int k = wait_key(cw);
             if (k == KEY_UP   || k == 'k') { if (scroll > 0) scroll--; }
             else if (k == KEY_DOWN || k == 'j') {
                 if (scroll + body_h - 1 < out_count) scroll++;
@@ -3016,7 +3040,7 @@ void show_about_window(void) {
 
     wrefresh(about_win);
 
-    wgetch(about_win);
+    wait_key(about_win);
 
     delwin(about_win);
     touchwin(stdscr);
@@ -3155,7 +3179,7 @@ void show_help_window(void) {
 
         wrefresh(hw);
 
-        int ch = wgetch(hw);
+        int ch = wait_key(hw);
         if (ch == KEY_UP   || ch == 'k') { if (scroll > 0) scroll--; }
         else if (ch == KEY_DOWN || ch == 'j') { if (scroll + inner_h < total) scroll++; }
         else if (ch == KEY_PPAGE) { scroll -= inner_h; if (scroll < 0) scroll = 0; }
@@ -3869,7 +3893,7 @@ int main(int argc, char *argv[]) {
                 printw("File changed on disk! Reload? (y/n): ");
                 attroff(COLOR_PAIR(PAIR_RED));
                 refresh();
-                int ans = getch();
+                int ans = wait_key(stdscr);
                 if (ans == 'y' || ans == 'Y') {
                     load_file(current_filename);
                     snprintf(status_msg, sizeof(status_msg), "Reloaded '%s' from disk.", current_filename);
@@ -3885,7 +3909,7 @@ int main(int argc, char *argv[]) {
                 printw("Unsaved changes! Quit anyway? (y/n): ");
                 attroff(COLOR_PAIR(PAIR_RED));
                 refresh();
-                int confirm = getch();
+                int confirm = wait_key(stdscr);
                 if (confirm == 'y' || confirm == 'Y') break;
                 else continue;
             } else break;
