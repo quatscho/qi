@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.114 (2026)
+ * Version: 1.1.115 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -44,7 +44,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.114"
+#define VERSION "1.1.115"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -1319,6 +1319,13 @@ static int swap_name(const char *file, char *out, size_t outsz) {
     return n > 0 && (size_t)n < outsz;
 }
 
+/* Remove the recovery file that belongs to 'file', when its name fits. */
+static void swap_remove(const char *file) {
+    char swp[QI_PATH_MAX + 8];
+    if (swap_name(file, swp, sizeof(swp)))
+        unlink(swp);
+}
+
 /* Is the recovery file newer than the file it belongs to? Only then does it
  * hold work the file has not got: a swap left by an old crash, after the file
  * was saved again, would take the newer text away from the save that follows
@@ -1426,24 +1433,18 @@ void load_file(const char *filename) {
     clear_find_hits();
 
     char swp_filename[QI_PATH_MAX + 8];
-    int have_swp = swap_name(filename, swp_filename, sizeof(swp_filename));
-    const char *target_file = filename;
     int recovered = 0;
     swap_write_told = 0;
-    FILE *swp_fp = have_swp && swap_is_newer(filename, swp_filename)
-                 ? fopen(swp_filename, "r") : NULL;
-    if (swp_fp) {
-        fclose(swp_fp);
-        if (!read_only_mode) {
-            mvprintw(LINES - 1, 0, "Swap file detected for '%s'. Recover? (y/n): ", filename);
-            clrtoeol();
-            refresh();
-            int ch = wait_key(stdscr);
-            if (ch == 'y' || ch == 'Y') {
-                target_file = swp_filename;
-                recovered = 1;
-                snprintf(status_msg, sizeof(status_msg), "Recovered from swap file.");
-            }
+    if (!read_only_mode && swap_name(filename, swp_filename, sizeof(swp_filename))
+        && swap_is_newer(filename, swp_filename)
+        && access(swp_filename, R_OK) == 0) {
+        mvprintw(LINES - 1, 0, "Swap file detected for '%s'. Recover? (y/n): ", filename);
+        clrtoeol();
+        refresh();
+        int ch = wait_key(stdscr);
+        if (ch == 'y' || ch == 'Y') {
+            recovered = 1;
+            snprintf(status_msg, sizeof(status_msg), "Recovered from swap file.");
         }
     }
 
@@ -1452,7 +1453,7 @@ void load_file(const char *filename) {
 
     tracker_clear();
 
-    FILE *fp = fopen(target_file, "r");
+    FILE *fp = fopen(recovered ? swp_filename : filename, "r");
     if (fp) {
         char *buf = NULL;
         size_t buf_sz = 0;
@@ -1569,9 +1570,7 @@ static int save_to(const char *name) {
         return 0;
     }
 
-    char swp_filename[QI_PATH_MAX + 8];
-    if (swap_name(name, swp_filename, sizeof(swp_filename)))
-        unlink(swp_filename);
+    swap_remove(name);
     is_modified = 0;
     tracker_clear();
 
@@ -1626,11 +1625,8 @@ void save_as_file(void) {
 
     /* The text now belongs to the new name, so the old file's recovery file
      * would offer this text back as if it were that file's own work. */
-    if (strcmp(old_name, "untitled.txt") != 0) {
-        char old_swp[QI_PATH_MAX + 8];
-        if (swap_name(old_name, old_swp, sizeof(old_swp)))
-            unlink(old_swp);
-    }
+    if (strcmp(old_name, "untitled.txt") != 0)
+        swap_remove(old_name);
 }
 
 void auto_save(void) {
