@@ -560,3 +560,7 @@
 
 ## v1.1.117
 - Commit `4f5f6e2`: 1.1.117: cut the wrapper the atomic write did not need
+
+## v1.1.119
+- Commit `781580c`: 1.1.119: one session per file, for the recovery file's sake
+- The session lock (`.name.swp.lock`), which the working tree carried as 1.1.118, landed with this commit: that version was never committed on its own.

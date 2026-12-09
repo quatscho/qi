@@ -26,3 +26,5 @@ review the change with fresh eyes and commit it with the tarball regenerated.
 - [x] 20. The 1.1.114 fix repeated its swap-name step twice and opened the recovery file twice — 1.1.115 (`4882475`)
 - [x] 21. The recovery file was cut short before it was written, so a failed write left a piece of the work — 1.1.116 (`6bdb821`)
 - [x] 22. The atomic write carried a one-caller wrapper and a comment that told its story twice — 1.1.117 (`4f5f6e2`)
+- [x] 23. Two sessions on one file shared a recovery file, so the second wrote its text over the first's — 1.1.118, shipped in 1.1.119 (`781580c`)
+- [x] 24. A session opened with `-r` took no lock, so after F3 it wrote a recovery file that nobody owned — 1.1.119 (`781580c`)
