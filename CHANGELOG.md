@@ -548,3 +548,6 @@
 
 ## v1.1.113
 - Commit `543784e`: 1.1.113: cut the repeated resize code out of the three popups
+
+## v1.1.114
+- Commit `0da1238`: 1.1.114: stop a stale recovery file and a failed Save As from taking good text
