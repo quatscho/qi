@@ -1042,6 +1042,61 @@ row_has "and the kept command still runs" 3 '$ echo zz32'
 char 1b
 row_has "the frame is back after the command window" 1 "File: buf.txt"
 
+# ---- 33. A recovery file older than its file is not offered --------------
+# A swap left by an old crash was offered on every later open, and taking it
+# put the stale text over the file that had been saved since.
+mkdir -p "$TMP/old"
+printf 'on disk\n' > "$TMP/old/note.txt"
+printf 'stale work\n' > "$TMP/old/.note.txt.swp"
+touch -t 202001010000 "$TMP/old/.note.txt.swp"    # older than the file
+stop
+$Q new-session -d -s t -x 120 -y 29 \
+    "cd $TMP && TERM=xterm-256color $QI '$TMP/old/note.txt'"
+await 15 drawn || guard "could not start $QI on a file with an old swap"
+settle
+check "an older recovery file is not offered" 0 "$(screen_has 'Recover?')"
+row_has "the file on disk is what opens" 3 "on disk"
+
+# A swap newer than its file holds work the file has not got, so it is offered.
+printf 'crashed work\n' > "$TMP/old/.note.txt.swp"
+stop
+$Q new-session -d -s t -x 120 -y 29 \
+    "cd $TMP && TERM=xterm-256color $QI '$TMP/old/note.txt'"
+await 15 drawn || guard "could not start $QI on a file with a newer swap"
+says "a newer recovery file is still offered" "Recover?"
+keys -l y
+row_has "the newer swap text comes back" 3 "crashed work"
+
+# ---- 34. A Save As that cannot write keeps the old name and its swap -----
+# The old recovery file was removed and the buffer renamed before the write
+# was tried, so a failed Save As left the old file without its recovery file
+# and the editor on a name that does not exist.
+mkdir -p "$TMP/sa/locked"
+printf 'fresh\n' > "$TMP/sa/note.txt"
+chmod a-w "$TMP/sa/locked"
+stop
+$Q new-session -d -s t -x 120 -y 29 \
+    "cd $TMP && TERM=xterm-256color $QI '$TMP/sa/note.txt'"
+await 15 drawn || guard "could not start $QI for a Save As"
+settle
+printf 'pending work\n' > "$TMP/sa/.note.txt.swp"
+keys -l X
+alt s                                      # Alt+S: Save As
+says "the Save As prompt is up" "Save As:"
+keys -l "$TMP/sa/locked/note.txt"
+char 0d                                    # Enter: this write must fail
+says "a Save As that cannot write says why" "Save failed"
+check "the old recovery file is still there" 1 \
+    "$([ -f "$TMP/sa/.note.txt.swp" ] && echo 1 || echo 0)"
+check "the target file was not created" 0 \
+    "$([ -e "$TMP/sa/locked/note.txt" ] && echo 1 || echo 0)"
+char 13                                    # Ctrl+S, still on the old name
+says "the buffer kept its old name" "Saved successfully to"
+wrote "and the edit went to the file it came from" "$TMP/sa/note.txt" 1 "Xfresh"
+check "the save removed the old recovery file" 0 \
+    "$([ -f "$TMP/sa/.note.txt.swp" ] && echo 1 || echo 0)"
+chmod u+w "$TMP/sa/locked"
+
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
     exit 1

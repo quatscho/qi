@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.113 (2026)
+ * Version: 1.1.114 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -44,7 +44,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.113"
+#define VERSION "1.1.114"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -1319,6 +1319,19 @@ static int swap_name(const char *file, char *out, size_t outsz) {
     return n > 0 && (size_t)n < outsz;
 }
 
+/* Is the recovery file newer than the file it belongs to? Only then does it
+ * hold work the file has not got: a swap left by an old crash, after the file
+ * was saved again, would take the newer text away from the save that follows
+ * it. With no file on disk the swap is the only copy there is.  Both times are
+ * whole seconds, and a tie offers the swap: a crash straight after a save
+ * lands in the same second as that save. */
+static int swap_is_newer(const char *file, const char *swp) {
+    struct stat fs, ss;
+    if (stat(swp, &ss) != 0) return 0;
+    if (stat(file, &fs) != 0) return 1;
+    return ss.st_mtime >= fs.st_mtime;
+}
+
 /* The path a save should replace: the file a symlink points at, when there is
  * one, so writing through a link updates its target instead of replacing the
  * link with a plain file. */
@@ -1417,7 +1430,8 @@ void load_file(const char *filename) {
     const char *target_file = filename;
     int recovered = 0;
     swap_write_told = 0;
-    FILE *swp_fp = have_swp ? fopen(swp_filename, "r") : NULL;
+    FILE *swp_fp = have_swp && swap_is_newer(filename, swp_filename)
+                 ? fopen(swp_filename, "r") : NULL;
     if (swp_fp) {
         fclose(swp_fp);
         if (!read_only_mode) {
@@ -1495,23 +1509,21 @@ void interactive_open(void) {
     }
 }
 
-void save_file(void) {
+/* Write the buffer to 'name'. Returns 1 when the write landed, so a caller
+ * about to change the buffer's name knows the new file exists first. */
+static int save_to(const char *name) {
     if (read_only_mode) {
         snprintf(status_msg, sizeof(status_msg), "File is Read-Only! Cannot save.");
-        return;
-    }
-    if (strcmp(current_filename, "untitled.txt") == 0) {
-        save_as_file();
-        return;
+        return 0;
     }
 
     /* ---------- Backup Logic (-b / --backup) ---------- */
     if (create_backup) {
         struct stat st;
         /* Only create a backup if the original file already exists on disk */
-        if (stat(current_filename, &st) == 0) {
+        if (stat(name, &st) == 0) {
             char bak_filename[QI_PATH_MAX + 8];
-            snprintf(bak_filename, sizeof(bak_filename), "%s.bak", current_filename);
+            snprintf(bak_filename, sizeof(bak_filename), "%s.bak", name);
 
             struct stat bak_st;
 
@@ -1520,18 +1532,18 @@ void save_file(void) {
                 move(LINES - 1, 0);
                 clrtoeol();
                 attron(COLOR_PAIR(PAIR_RED) | A_BOLD);
-                printw("Backup file '%s.bak' already exists. Overwrite backup? (y/n): ", current_filename);
+                printw("Backup file '%s.bak' already exists. Overwrite backup? (y/n): ", name);
                 attroff(COLOR_PAIR(PAIR_RED) | A_BOLD);
                 refresh();
 
                 int confirm = wait_key(stdscr);
                 if (confirm != 'y' && confirm != 'Y') {
                     snprintf(status_msg, sizeof(status_msg), "Save cancelled (backup overwrite declined).");
-                    return;
+                    return 0;
                 }
             }
 
-            FILE *src = fopen(current_filename, "rb");
+            FILE *src = fopen(name, "rb");
             if (src) {
                 FILE *dst = fopen(bak_filename, "wb");
                 if (dst) {
@@ -1550,27 +1562,36 @@ void save_file(void) {
     /* ---------- Main File Saving ---------- */
     char err[128];
     char resolved[QI_PATH_MAX];
-    const char *target = save_target(current_filename, resolved, sizeof(resolved));
+    const char *target = save_target(name, resolved, sizeof(resolved));
     if (write_file_atomic(target, err, sizeof(err)) != 0) {
         snprintf(status_msg, sizeof(status_msg),
-                 "Save failed: %s. Nothing was written to '%s'.", err, current_filename);
-        return;
+                 "Save failed: %s. Nothing was written to '%s'.", err, name);
+        return 0;
     }
 
     char swp_filename[QI_PATH_MAX + 8];
-    if (swap_name(current_filename, swp_filename, sizeof(swp_filename)))
+    if (swap_name(name, swp_filename, sizeof(swp_filename)))
         unlink(swp_filename);
     is_modified = 0;
     tracker_clear();
 
     struct stat st;
-    file_mtime = (stat(current_filename, &st) == 0) ? st.st_mtime : 0;
+    file_mtime = (stat(name, &st) == 0) ? st.st_mtime : 0;
 
     if (create_backup) {
-        snprintf(status_msg, sizeof(status_msg), "Saved to '%s' (backup created: '%s.bak')", current_filename, current_filename);
+        snprintf(status_msg, sizeof(status_msg), "Saved to '%s' (backup created: '%s.bak')", name, name);
     } else {
-        snprintf(status_msg, sizeof(status_msg), "Saved successfully to '%s'!", current_filename);
+        snprintf(status_msg, sizeof(status_msg), "Saved successfully to '%s'!", name);
     }
+    return 1;
+}
+
+void save_file(void) {
+    if (strcmp(current_filename, "untitled.txt") == 0) {
+        save_as_file();
+        return;
+    }
+    save_to(current_filename);
 }
 
 void save_as_file(void) {
@@ -1590,19 +1611,26 @@ void save_as_file(void) {
         return;
     }
 
-    /* Clean old swap file if saving over previous file path */
-    if (strcmp(current_filename, "untitled.txt") != 0) {
-        char old_swp[QI_PATH_MAX + 8];
-        if (swap_name(current_filename, old_swp, sizeof(old_swp)))
-            unlink(old_swp);
-    }
+    /* Nothing here changes until the new file is written: an old recovery
+     * file that went first, and a name switched to a file that does not
+     * exist, left a failed Save As with neither. */
+    char old_name[QI_PATH_MAX];
+    snprintf(old_name, sizeof(old_name), "%s", current_filename);
+
+    if (!save_to(path)) return;
 
     snprintf(current_filename, sizeof(current_filename), "%s", path);
 
     syntax_set_file(current_filename);
     syntax_scan(lines, line_count);
 
-    save_file();
+    /* The text now belongs to the new name, so the old file's recovery file
+     * would offer this text back as if it were that file's own work. */
+    if (strcmp(old_name, "untitled.txt") != 0) {
+        char old_swp[QI_PATH_MAX + 8];
+        if (swap_name(old_name, old_swp, sizeof(old_swp)))
+            unlink(old_swp);
+    }
 }
 
 void auto_save(void) {
