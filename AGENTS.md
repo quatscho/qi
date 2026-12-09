@@ -4,7 +4,7 @@
 
 **qi** (pronounced *key*) is a lightweight, ncurses-based terminal text editor written in C. It targets macOS and Linux and emphasises simplicity, low memory use, and support for files of any size.
 
-- **Current version**: 1.1.108
+- **Current version**: 1.1.109
 - **License**: GPL v3 (as of v1.1.9; earlier versions are proprietary)
 - **Author**: Christopher Camacho
 - **Repository**: https://github.com/quatscho/qi
@@ -33,6 +33,7 @@
 | `Makefile` | Build system; auto-detects Homebrew on macOS |
 | `tests/undo_redo.sh` | Regression checks for undo/redo; run with `make check` |
 | `tests/regressions.sh` | Regression checks for search limits, wrapped-line motion, tall-line scrolling and UTF-8 editing; run with `make check` |
+| `tests/syntax.sh`, `tests/syntax_check.c` | Syntax highlighting checks, engine only; run with `make check` |
 | `CHANGELOG.md` | Version history |
 | `CHECKLIST.md` | The follow-up list this work is running through, with the version for each finished item |
 | `tag_releases.sh` | Helper: creates annotated git tags from version-shaped commit messages |
@@ -40,7 +41,7 @@
 | `README.md` | User-facing build and usage instructions |
 
 **Build command**: `make`
-**Check**: `make check` (runs `tests/undo_redo.sh` and `tests/regressions.sh`; needs `tmux`)
+**Check**: `make check` (runs `tests/syntax.sh`, `tests/undo_redo.sh` and `tests/regressions.sh`; the last two need `tmux`)
 **Install**: `make install` (to `/usr/local/bin`) or `make install LOCAL=1` (to `~/bin`)
 **Sources**: `qi.c tracker.c syntax.c color.c`
 
@@ -50,7 +51,7 @@
 
 | Symbol | Value / Type | Purpose |
 |---|---|---|
-| `VERSION` | `"1.1.108"` | Version string shown in title bar and `--version` |
+| `VERSION` | `"1.1.109"` | Version string shown in title bar and `--version` |
 | `TAB_STOP` | 8 | Columns between tab stops, counted from the left edge of the text area |
 | `MAX_LINE_LEN` | 512 | Growth cap: `growth_capped()` stops a line still under it from crossing it, while a line already past it keeps taking edits |
 | `MAX_UNDO` / `UNDO_CAP` | 500 | Undo/redo ring buffer capacity |
@@ -189,6 +190,11 @@ Supported languages (detected by file extension):
 | Rust | `.rs` |
 | PHP | `.php`, `.php3`, `.php4`, `.php5`, `.phtml` |
 | CSS | `.css`, `.scss`, `.less` |
+| JSON | `.json`, `.jsonc`, `.jsonl` |
+| YAML | `.yaml`, `.yml` |
+| HTML / XML | `.html`, `.htm`, `.xhtml`, `.xml`, `.svg`, `.xsl`, `.xslt` |
+| Go | `.go` |
+| SQL | `.sql` |
 
 Toggle with **F5**.
 

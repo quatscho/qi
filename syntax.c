@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
 #include "syntax.h"
 
@@ -17,6 +18,11 @@ typedef enum {
     LANG_RUST,
     LANG_PHP,
     LANG_CSS,
+    LANG_JSON,
+    LANG_YAML,
+    LANG_HTML,
+    LANG_GO,
+    LANG_SQL,
 } Language;
 
 static Language current_lang = LANG_NONE;
@@ -103,6 +109,40 @@ static const char *kw_css[] = {
     NULL
 };
 
+static const char *kw_json[] = {
+    "true","false","null",
+    NULL
+};
+
+static const char *kw_yaml[] = {
+    "true","false","null","yes","no","on","off","~",
+    NULL
+};
+
+static const char *kw_go[] = {
+    "break","case","chan","const","continue","default","defer","else",
+    "fallthrough","for","func","go","goto","if","import","interface",
+    "map","package","range","return","select","struct","switch","type",
+    "var","true","false","nil","iota",
+    NULL
+};
+
+/* SQL keywords are matched without regard to case, so the list is upper case. */
+static const char *kw_sql[] = {
+    "SELECT","FROM","WHERE","INSERT","INTO","VALUES","UPDATE","SET",
+    "DELETE","CREATE","TABLE","INDEX","VIEW","DROP","ALTER","ADD",
+    "JOIN","LEFT","RIGHT","INNER","OUTER","ON","GROUP","BY","ORDER",
+    "HAVING","LIMIT","OFFSET","DISTINCT","AS","AND","OR","NOT","NULL",
+    "IS","IN","LIKE","BETWEEN","UNION","ALL","CASE","WHEN","THEN",
+    "ELSE","END","PRIMARY","KEY","FOREIGN","REFERENCES","DEFAULT",
+    "CONSTRAINT","UNIQUE","CHECK","EXISTS","BEGIN","COMMIT","ROLLBACK",
+    "TRANSACTION","WITH","ASC","DESC","IF","REPLACE","TRUNCATE",
+    "DECLARE","PROCEDURE","FUNCTION","TRIGGER","RETURNS","BOOLEAN",
+    "INTEGER","TEXT","VARCHAR","CHAR","DATE","TIMESTAMP","SERIAL",
+    "BIGINT","SMALLINT","DECIMAL","FLOAT","DOUBLE","REAL",
+    NULL
+};
+
 /* ---------- language detection ---------- */
 typedef struct {
     const char *name;   /* whole basename, or extension without the dot */
@@ -141,6 +181,13 @@ static const LangRule ext_rules[] = {
     { "php", LANG_PHP }, { "php3", LANG_PHP }, { "php4", LANG_PHP },
     { "php5", LANG_PHP }, { "phtml", LANG_PHP },
     { "css", LANG_CSS },
+    { "json", LANG_JSON }, { "jsonc", LANG_JSON }, { "jsonl", LANG_JSON },
+    { "yaml", LANG_YAML }, { "yml", LANG_YAML },
+    { "html", LANG_HTML }, { "htm", LANG_HTML }, { "xhtml", LANG_HTML },
+    { "xml", LANG_HTML }, { "svg", LANG_HTML }, { "xsl", LANG_HTML },
+    { "xslt", LANG_HTML },
+    { "go", LANG_GO },
+    { "sql", LANG_SQL },
 };
 
 /* Set current_lang from the first rule whose name matches key exactly.
@@ -203,8 +250,30 @@ void syntax_scan(char **lines, int count) {
         return;
     }
 
-    if (current_lang != LANG_C && current_lang != LANG_PHP && current_lang != LANG_CSS) return;
+    /* HTML and XML comments run over lines the same way. */
+    if (current_lang == LANG_HTML) {
+        int inside = 0;
+        for (int i = 0; i < count; i++) {
+            in_block[i] = (char)inside;
+            const char *p = lines[i];
+            while (*p) {
+                size_t left = strlen(p);
+                if (!inside && left >= 4 && strncmp(p, "<!--", 4) == 0) {
+                    inside = 1; p += 4; continue;
+                }
+                if (inside && left >= 3 && strncmp(p, "-->", 3) == 0) {
+                    inside = 0; p += 3; continue;
+                }
+                p++;
+            }
+        }
+        return;
+    }
 
+    if (current_lang != LANG_C && current_lang != LANG_PHP && current_lang != LANG_CSS
+        && current_lang != LANG_GO && current_lang != LANG_SQL) return;
+
+    int sql = (current_lang == LANG_SQL);
     int inside = 0;
     for (int i = 0; i < count; i++) {
         in_block[i] = (char)inside;
@@ -222,10 +291,28 @@ void syntax_scan(char **lines, int count) {
                 if (!in_str && p[0]=='\'') in_chr = !in_chr;
                 /* line comment ends the scan for this line */
                 if (!in_str && !in_chr && p[0]=='/' && p[1] && p[1]=='/') break;
+                if (!in_str && !in_chr && sql && p[0]=='-' && p[1] && p[1]=='-') break;
             }
             p++;
         }
     }
+}
+
+/* SQL keywords are matched without regard to case. */
+static int match_keyword_ci(const char *line, int j, int len,
+                            const char **kws, int *kw_len_out) {
+    for (int k = 0; kws[k]; k++) {
+        int kl = (int)strlen(kws[k]);
+        if (j + kl > len) continue;
+        if (strncasecmp(line + j, kws[k], kl) != 0) continue;
+        if (j > 0 && (isalnum((unsigned char)line[j-1]) || line[j-1]=='_'))
+            continue;
+        char next = line[j + kl];
+        if (isalnum((unsigned char)next) || next == '_') continue;
+        *kw_len_out = kl;
+        return 1;
+    }
+    return 0;
 }
 
 /* ---------- helper: try to match a keyword at position j ---------- */
@@ -586,6 +673,262 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
             int kl=0;
             if(match_keyword(line,j,len,kw_rust,&kl)){
                 n=add_span(spans,n,j,j+kl,TOK_KEYWORD); j+=kl-1;
+            }
+        }
+        return n;
+    }
+
+    /* --- JSON --- */
+    if (current_lang == LANG_JSON) {
+        for (int j = 0; j < len; j++) {
+            /* .jsonc keeps // comments */
+            if (line[j] == '/' && j + 1 < len && line[j + 1] == '/') {
+                return add_span(spans, n, j, len, TOK_COMMENT);
+            }
+            if (line[j] == '"') {
+                int s = j; j++;
+                while (j < len) {
+                    if (line[j] == '\\' && j + 1 < len) { j += 2; continue; }
+                    if (line[j] == '"') { j++; break; }
+                    j++;
+                }
+                n = add_span(spans, n, s, j, TOK_STRING);
+                j--; continue;
+            }
+            /* A number, or a minus in front of one. */
+            if (isdigit((unsigned char)line[j]) ||
+                (line[j] == '-' && j + 1 < len && isdigit((unsigned char)line[j + 1]))) {
+                int s = j; j++;
+                while (j < len && (isdigit((unsigned char)line[j]) || line[j] == '.'
+                                   || line[j] == 'e' || line[j] == 'E'
+                                   || line[j] == '+' || line[j] == '-')) j++;
+                n = add_span(spans, n, s, j, TOK_PREPROC);
+                j--; continue;
+            }
+            int kl = 0;
+            if (match_keyword(line, j, len, kw_json, &kl)) {
+                n = add_span(spans, n, j, j + kl, TOK_KEYWORD);
+                j += kl - 1;
+            }
+        }
+        return n;
+    }
+
+    /* --- YAML --- */
+    if (current_lang == LANG_YAML) {
+        int j = 0;
+        while (j < len && (line[j] == ' ' || line[j] == '\t')) j++;
+
+        /* Document markers: --- and ... */
+        if (len - j >= 3 &&
+            (strncmp(line + j, "---", 3) == 0 || strncmp(line + j, "...", 3) == 0))
+            n = add_span(spans, n, j, j + 3, TOK_PREPROC);
+
+        /* A "- " list item; the key may follow it. */
+        if (j < len && line[j] == '-' && (j + 1 == len || line[j + 1] == ' ')) {
+            n = add_span(spans, n, j, j + 1, TOK_PREPROC);
+            j++;
+        }
+        while (j < len && line[j] == ' ') j++;
+
+        /* A key is the text before the first colon that ends the line or is
+         * followed by a space, before any # on the line. */
+        int colon = -1;
+        for (int k = j; k < len; k++) {
+            if (line[k] == '#') break;
+            if (line[k] == ':' && (k + 1 == len || line[k + 1] == ' ')) { colon = k; break; }
+        }
+        if (colon > j) {
+            int ke = colon;
+            while (ke > j && (line[ke - 1] == ' ' || line[ke - 1] == '\t')) ke--;
+            n = add_span(spans, n, j, ke, TOK_PREPROC);
+            j = colon + 1;
+        }
+
+        for (; j < len; j++) {
+            if (line[j] == '#') {
+                n = add_span(spans, n, j, len, TOK_COMMENT);
+                return n;
+            }
+            if (line[j] == '"' || line[j] == '\'') {
+                char q = line[j];
+                int s = j; j++;
+                while (j < len) {
+                    if (q == '"' && line[j] == '\\' && j + 1 < len) { j += 2; continue; }
+                    if (line[j] == q) {
+                        if (q == '\'' && j + 1 < len && line[j + 1] == '\'') { j += 2; continue; }
+                        j++; break;
+                    }
+                    j++;
+                }
+                n = add_span(spans, n, s, j, TOK_STRING);
+                j--; continue;
+            }
+            int kl = 0;
+            if (match_keyword(line, j, len, kw_yaml, &kl)) {
+                n = add_span(spans, n, j, j + kl, TOK_KEYWORD);
+                j += kl - 1;
+            }
+        }
+        return n;
+    }
+
+    /* --- HTML / XML --- */
+    if (current_lang == LANG_HTML) {
+        int j = 0;
+        int inside_comment = (in_block && line_idx < in_block_cap) ? in_block[line_idx] : 0;
+        if (inside_comment) {
+            const char *close = strstr(line, "-->");
+            if (!close) return add_span(spans, n, 0, len, TOK_COMMENT);
+            int ce = (int)(close - line) + 3;
+            n = add_span(spans, n, 0, ce, TOK_COMMENT);
+            j = ce;
+        }
+        for (; j < len; j++) {
+            if (line[j] == '<' && j + 3 < len && strncmp(line + j, "<!--", 4) == 0) {
+                int s = j; j += 4;
+                while (j < len) {
+                    if (line[j] == '-' && j + 2 < len && line[j + 1] == '-' && line[j + 2] == '>') {
+                        j += 3; break;
+                    }
+                    j++;
+                }
+                n = add_span(spans, n, s, j, TOK_COMMENT);
+                j--; continue;
+            }
+            if (line[j] == '<') {
+                int s = j;
+                /* <!DOCTYPE ...>, <?xml ... ?> and the like */
+                if (j + 1 < len && (line[j + 1] == '!' || line[j + 1] == '?')) {
+                    while (j < len && line[j] != '>') j++;
+                    if (j < len) j++;
+                    n = add_span(spans, n, s, j, TOK_PREPROC);
+                    j--; continue;
+                }
+                /* The tag name, closing slash included in the tag. */
+                int ns = j + 1;
+                if (ns < len && line[ns] == '/') ns++;
+                int ne = ns;
+                while (ne < len && (isalnum((unsigned char)line[ne]) || line[ne] == '-'
+                                    || line[ne] == ':' || line[ne] == '_')) ne++;
+                if (ne > ns) n = add_span(spans, n, ns, ne, TOK_KEYWORD);
+                /* Attribute values up to the closing bracket. */
+                j = ne;
+                while (j < len && line[j] != '>') {
+                    if (line[j] == '"' || line[j] == '\'') {
+                        char q = line[j];
+                        int vs = j; j++;
+                        while (j < len && line[j] != q) j++;
+                        if (j < len) j++;
+                        n = add_span(spans, n, vs, j, TOK_STRING);
+                        continue;
+                    }
+                    j++;
+                }
+                j--; continue;
+            }
+            /* Entities: &amp; &lt; &#39; */
+            if (line[j] == '&') {
+                int s = j, k = j + 1;
+                while (k < len && line[k] != ';' && k - s < 12) k++;
+                if (k < len && line[k] == ';') {
+                    n = add_span(spans, n, s, k + 1, TOK_PREPROC);
+                    j = k;
+                }
+                continue;
+            }
+        }
+        return n;
+    }
+
+    /* --- Go --- */
+    if (current_lang == LANG_GO) {
+        int j = 0;
+        int inside_block_go = (in_block && line_idx < in_block_cap) ? in_block[line_idx] : 0;
+        if (inside_block_go) {
+            const char *close = strstr(line, "*/");
+            if (!close) return add_span(spans, n, 0, len, TOK_COMMENT);
+            int ce = (int)(close - line) + 2;
+            n = add_span(spans, n, 0, ce, TOK_COMMENT);
+            j = ce;
+        }
+        for (; j < len; j++) {
+            if (line[j] == '/' && j + 1 < len && line[j + 1] == '/') {
+                n = add_span(spans, n, j, len, TOK_COMMENT);
+                return n;
+            }
+            if (line[j] == '/' && j + 1 < len && line[j + 1] == '*') {
+                int s = j; j += 2;
+                while (j < len) {
+                    if (line[j] == '*' && j + 1 < len && line[j + 1] == '/') { j += 2; break; }
+                    j++;
+                }
+                n = add_span(spans, n, s, j, TOK_COMMENT);
+                j--; continue;
+            }
+            if (line[j] == '"' || line[j] == '\'' || line[j] == '`') {
+                char q = line[j];
+                int s = j; j++;
+                while (j < len) {
+                    if (q != '`' && line[j] == '\\' && j + 1 < len) { j += 2; continue; }
+                    if (line[j] == q) { j++; break; }
+                    j++;
+                }
+                n = add_span(spans, n, s, j, TOK_STRING);
+                j--; continue;
+            }
+            int kl = 0;
+            if (match_keyword(line, j, len, kw_go, &kl)) {
+                n = add_span(spans, n, j, j + kl, TOK_KEYWORD);
+                j += kl - 1;
+            }
+        }
+        return n;
+    }
+
+    /* --- SQL --- */
+    if (current_lang == LANG_SQL) {
+        int j = 0;
+        int inside_block_sql = (in_block && line_idx < in_block_cap) ? in_block[line_idx] : 0;
+        if (inside_block_sql) {
+            const char *close = strstr(line, "*/");
+            if (!close) return add_span(spans, n, 0, len, TOK_COMMENT);
+            int ce = (int)(close - line) + 2;
+            n = add_span(spans, n, 0, ce, TOK_COMMENT);
+            j = ce;
+        }
+        for (; j < len; j++) {
+            if (line[j] == '-' && j + 1 < len && line[j + 1] == '-') {
+                n = add_span(spans, n, j, len, TOK_COMMENT);
+                return n;
+            }
+            if (line[j] == '/' && j + 1 < len && line[j + 1] == '*') {
+                int s = j; j += 2;
+                while (j < len) {
+                    if (line[j] == '*' && j + 1 < len && line[j + 1] == '/') { j += 2; break; }
+                    j++;
+                }
+                n = add_span(spans, n, s, j, TOK_COMMENT);
+                j--; continue;
+            }
+            /* 'string', with '' for a quote inside it, and "identifier" */
+            if (line[j] == '\'' || line[j] == '"') {
+                char q = line[j];
+                int s = j; j++;
+                while (j < len) {
+                    if (line[j] == q) {
+                        if (j + 1 < len && line[j + 1] == q) { j += 2; continue; }
+                        j++; break;
+                    }
+                    j++;
+                }
+                n = add_span(spans, n, s, j, TOK_STRING);
+                j--; continue;
+            }
+            int kl = 0;
+            if (match_keyword_ci(line, j, len, kw_sql, &kl)) {
+                n = add_span(spans, n, j, j + kl, TOK_KEYWORD);
+                j += kl - 1;
             }
         }
         return n;

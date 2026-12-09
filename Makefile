@@ -39,8 +39,10 @@ ifdef LOCAL
 INSTALL_DIR = $(HOME)/bin
 endif
 
-# Regression checks; drives the built binary through a terminal (needs tmux).
+# Regression checks.  The syntax engine is checked on its own; the other two
+# drive the built binary through a terminal (needs tmux).
 check: $(TARGET)
+	./tests/syntax.sh
 	./tests/undo_redo.sh ./$(TARGET)
 	./tests/regressions.sh ./$(TARGET)
 
