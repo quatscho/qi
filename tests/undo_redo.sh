@@ -32,13 +32,25 @@ fails=0
 $Q new-session -d -s keep 'sleep 100000' 2>/dev/null
 
 # Kill first: qi saves a modified buffer when its pane goes, and that write
-# would land on the file written next.
+# would land on the file written next.  The session disappears before that save
+# has finished, so wait for the editor's own process too: a save that renames a
+# finished file into place leaves a window where the session is gone and the
+# write is not.
 stop() {
+    _pid=$($Q list-panes -t t -F '#{pane_pid}' 2>/dev/null)
     $Q kill-session -t t 2>/dev/null
     i=0
     while $Q has-session -t t 2>/dev/null && [ "$i" -lt 40 ]; do
         sleep 0.025; i=$((i + 1))
     done
+    # The pane's own process, not every editor on the machine: a leftover
+    # editor from another run has the same name and would never go away.
+    i=0
+    if [ -n "${_pid:-}" ]; then
+        while kill -0 "$_pid" 2>/dev/null && [ "$i" -lt 80 ]; do
+            sleep 0.025; i=$((i + 1))
+        done
+    fi
 }
 
 # Row 3 is the first buffer line, "<gutter><text><padding><right border>", and
@@ -63,7 +75,8 @@ shows() {
 # machine pays for nothing; $2 is the limit in seconds (default 60).
 launch() {
     $Q new-session -d -s t -x 100 -y 29 \
-        "cd $TMP && TERM=xterm-256color $QI buf.txt"
+        "cd $TMP && TERM=xterm-256color $QI buf.txt" \
+        || guard "could not start a session named t (one is still running)"
     i=0
     while [ "$i" -lt $(( ${2:-60} * 10 )) ]; do
         $Q has-session -t t 2>/dev/null || guard "could not start $QI"

@@ -4,7 +4,7 @@
 
 **qi** (pronounced *key*) is a lightweight, ncurses-based terminal text editor written in C. It targets macOS and Linux and emphasises simplicity, low memory use, and support for files of any size.
 
-- **Current version**: 1.1.105
+- **Current version**: 1.1.106
 - **License**: GPL v3 (as of v1.1.9; earlier versions are proprietary)
 - **Author**: Christopher Camacho
 - **Repository**: https://github.com/quatscho/qi
@@ -50,7 +50,7 @@
 
 | Symbol | Value / Type | Purpose |
 |---|---|---|
-| `VERSION` | `"1.1.105"` | Version string shown in title bar and `--version` |
+| `VERSION` | `"1.1.106"` | Version string shown in title bar and `--version` |
 | `TAB_STOP` | 8 | Columns between tab stops, counted from the left edge of the text area |
 | `MAX_LINE_LEN` | 512 | Growth cap: `growth_capped()` stops a line still under it from crossing it, while a line already past it keeps taking edits |
 | `MAX_UNDO` / `UNDO_CAP` | 500 | Undo/redo ring buffer capacity |
@@ -230,7 +230,9 @@ The help window is a scrollable ncurses popup. The top border uses `ACS_RTEE` (`
 - **Backup**: When `-b` is set, `save_file()` copies the existing file to `filename.bak` before writing. Checks for existing `.bak` before overwriting.
 - **Tabs**: a tab runs from the left edge of the text area to the next `TAB_STOP`, so its width depends on the column it starts at, and `tab_cells()` is the only place that works it out. The renderer draws that many spaces instead of the tab byte, so the terminal's own tab stops cannot disagree with the geometry; a tab that would cross the wrap column moves whole to the next row as a full stop, which keeps the marker column free. This is what keeps cursor motion, clicks, the wrap marker and find highlighting lined up on tab-indented lines.
 - **Trailing whitespace**: `save_file()` writes every line exactly as the buffer holds it. Only `-t` strips trailing spaces and tabs, and it strips them from the buffer as well so the two still agree; before 1.1.95 every save did this silently, which broke Markdown hard breaks and generated files.
-- **Swap recovery**: On open, qi checks for a `.swp` file and offers recovery.
+- **Saving is atomic**: `write_file_atomic()` writes the buffer to a temporary file beside the target (`mkstemp()` on `<name>.XXXXXX`), checks every write plus `fflush()`, `fsync()` and `fclose()`, then renames it over the target. The old file stays whole until the new one is complete, so a full disk or a killed write cannot cut it short; before 1.1.106 `save_file()` opened the target with `"w"`, which cut it to zero bytes first. A failure removes the temporary file, leaves the buffer modified and says `Save failed: <reason>. Nothing was written to '<name>'.` The target is `save_target()`, which follows a symlink so a save through a link updates its file and the link stays. The replaced file keeps its mode; a new file gets `0666 & ~umask`. A directory that refuses new files therefore refuses the save — there is no in-place fallback.
+- **Line endings**: `load_file()` records whether the first line ended with CRLF (`file_crlf`), and `save_file()` and `auto_save()` write that ending back. The buffer never holds a `\r`; before 1.1.106 every save wrote a bare `\n`, so opening a Windows file and saving it silently rewrote every line. A new file, and a file read with bare LF, keeps LF.
+- **Swap recovery**: `swap_name()` names the recovery file `.<name>.swp` **in the file's own directory** (the same name as before for a file in the working directory). Built from the whole path it looked for `.sub/note.txt.swp`, a directory that does not exist, so no recovery file was ever written for a file in a subdirectory and nothing said so. `auto_save()` writes it every 50 edits, writes it with the file's line ending, and says once when it cannot write it. On open, qi offers recovery; a recovered buffer is marked modified, because its text exists only in the buffer, so a save writes it to the real file and removes the swap file.
 - **Gutter width**: Scales dynamically with line count (number of digits + 3 for ` │ ` separator). When `gutter_visible = 0`, all width calculations use full `COLS`.
 - **Auto-save**: Periodic auto-save with configurable interval; status bar shows countdown.
 - **Makefile tab handling**: Tab key inserts a true `\t` character (not spaces) when editing a file whose name contains `Makefile`.

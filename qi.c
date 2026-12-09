@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.105 (2026)
+ * Version: 1.1.106 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -44,7 +44,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.105"
+#define VERSION "1.1.106"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -141,6 +141,12 @@ int create_backup = 0;
 int trim_trailing = 0;   /* -t: strip trailing blanks when saving */
 
 static time_t file_mtime = 0;
+/* The file on disk ended its lines with CRLF when it was read, so a save writes
+ * them back: opening a Windows file and saving it must not turn every line into
+ * a Unix one. A new file, and any file read with bare LF, keeps LF. */
+static int file_crlf = 0;
+/* The recovery file could not be written and that has been said once. */
+static int swap_write_told = 0;
 static volatile sig_atomic_t got_fatal_signal = 0;
 
 int match_line = -1;
@@ -1250,6 +1256,98 @@ void redo_op(void) {
 }
 
 /* ---------- File I/O ---------- */
+/* The recovery file belongs to its file: ".<name>.swp" in the file's own
+ * directory, so a crash leaves it where the next open of that file looks for
+ * it. Built from the whole path it named a directory that does not exist. */
+static int swap_name(const char *file, char *out, size_t outsz) {
+    const char *slash = strrchr(file, '/');
+    int n;
+    if (slash)
+        n = snprintf(out, outsz, "%.*s.%s.swp", (int)(slash - file) + 1, file, slash + 1);
+    else
+        n = snprintf(out, outsz, ".%s.swp", file);
+    return n > 0 && (size_t)n < outsz;
+}
+
+/* The path a save should replace: the file a symlink points at, when there is
+ * one, so writing through a link updates its target instead of replacing the
+ * link with a plain file. */
+static const char *save_target(const char *path, char *resolved, size_t n) {
+    struct stat st;
+    /* realpath() writes up to PATH_MAX bytes; QI_PATH_MAX is that size. */
+    if (n < QI_PATH_MAX) return path;
+    if (stat(path, &st) == 0 && realpath(path, resolved))
+        return resolved;
+    return path;
+}
+
+/* Write every line to a temporary file beside the target, then rename it over
+ * the target. The old file is left whole until the new one is complete, so a
+ * full disk or a killed write cannot cut it short. Returns 0, or -1 with the
+ * reason in err. */
+static int write_file_atomic(const char *path, char *err, size_t errsz) {
+    char tmp[QI_PATH_MAX + 8];
+    if (strlen(path) + 7 >= sizeof(tmp)) {
+        snprintf(err, errsz, "the path is too long");
+        return -1;
+    }
+    snprintf(tmp, sizeof(tmp), "%s.XXXXXX", path);
+
+    int fd = mkstemp(tmp);
+    if (fd < 0) {
+        snprintf(err, errsz, "%s", strerror(errno));
+        return -1;
+    }
+
+    /* Keep the mode of the file being replaced; a new file gets what the umask
+     * allows, as fopen() would have given it. */
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        fchmod(fd, st.st_mode & 07777);
+    } else {
+        mode_t m = umask(0);
+        umask(m);
+        fchmod(fd, 0666 & ~m);
+    }
+
+    FILE *fp = fdopen(fd, "wb");
+    if (!fp) {
+        int why = errno;
+        close(fd);
+        unlink(tmp);
+        snprintf(err, errsz, "%s", strerror(why));
+        return -1;
+    }
+
+    const char *eol = file_crlf ? "\r\n" : "\n";
+    int failed = 0, why = 0;
+    for (int i = 0; i < line_count; i++) {
+        if (trim_trailing) {
+            int len = strlen(lines[i]);
+            while (len > 0 && (lines[i][len-1] == ' ' || lines[i][len-1] == '\t'))
+                lines[i][--len] = '\0';
+        }
+        if (fputs(lines[i], fp) == EOF || fputs(eol, fp) == EOF) {
+            failed = 1; why = errno; break;
+        }
+    }
+    if (!failed && fflush(fp) != 0) { failed = 1; why = errno; }
+    if (!failed && fsync(fileno(fp)) != 0) { failed = 1; why = errno; }
+    if (fclose(fp) != 0 && !failed) { failed = 1; why = errno; }
+    if (failed) {
+        unlink(tmp);
+        snprintf(err, errsz, "%s", why ? strerror(why) : "the write failed");
+        return -1;
+    }
+    if (rename(tmp, path) != 0) {
+        why = errno;
+        unlink(tmp);
+        snprintf(err, errsz, "%s", strerror(why));
+        return -1;
+    }
+    return 0;
+}
+
 void load_file(const char *filename) {
     if (strlen(filename) >= sizeof(current_filename)) {
         snprintf(status_msg, sizeof(status_msg), "Path is too long to open.");
@@ -1265,9 +1363,11 @@ void load_file(const char *filename) {
     clear_find_hits();
 
     char swp_filename[QI_PATH_MAX + 8];
-    snprintf(swp_filename, sizeof(swp_filename), ".%s.swp", filename);
+    int have_swp = swap_name(filename, swp_filename, sizeof(swp_filename));
     const char *target_file = filename;
-    FILE *swp_fp = fopen(swp_filename, "r");
+    int recovered = 0;
+    swap_write_told = 0;
+    FILE *swp_fp = have_swp ? fopen(swp_filename, "r") : NULL;
     if (swp_fp) {
         fclose(swp_fp);
         if (!read_only_mode) {
@@ -1277,6 +1377,7 @@ void load_file(const char *filename) {
             int ch = getch();
             if (ch == 'y' || ch == 'Y') {
                 target_file = swp_filename;
+                recovered = 1;
                 snprintf(status_msg, sizeof(status_msg), "Recovered from swap file.");
             }
         }
@@ -1292,7 +1393,13 @@ void load_file(const char *filename) {
         char *buf = NULL;
         size_t buf_sz = 0;
         ssize_t n;
+        int first = 1;
+        file_crlf = 0;   /* an empty file, or one with no newline, has none */
         while ((n = getline(&buf, &buf_sz, fp)) != -1) {
+            if (first) {
+                file_crlf = (n >= 2 && buf[n-1] == '\n' && buf[n-2] == '\r');
+                first = 0;
+            }
             while (n > 0 && (buf[n-1] == '\n' || buf[n-1] == '\r'))
                 buf[--n] = '\0';
             if (!ensure_capacity(line_count + 1)) break;
@@ -1303,10 +1410,13 @@ void load_file(const char *filename) {
         fclose(fp);
         ensure_one_line();
         scroll_y = 0; scroll_row = 0; scroll_x = 0;
-        current_line = 0; cursor_x = 0; is_modified = 0;
+        current_line = 0; cursor_x = 0;
+        /* Recovered work exists only in the buffer, so it must not look saved. */
+        is_modified = recovered;
     } else {
         ensure_one_line();
         is_modified = 0;
+        file_crlf = 0;
     }
 
     struct stat st;
@@ -1388,34 +1498,28 @@ void save_file(void) {
     }
 
     /* ---------- Main File Saving ---------- */
-    FILE *fp = fopen(current_filename, "w");
-    if (fp) {
-        for (int i = 0; i < line_count; i++) {
-            if (trim_trailing) {
-                int len = strlen(lines[i]);
-                while (len > 0 && (lines[i][len-1] == ' ' || lines[i][len-1] == '\t'))
-                    lines[i][--len] = '\0';
-            }
-            fprintf(fp, "%s\n", lines[i]);
-        }
-        fclose(fp);
-        char swp_filename[QI_PATH_MAX + 8];
-        snprintf(swp_filename, sizeof(swp_filename), ".%s.swp", current_filename);
+    char err[128];
+    char resolved[QI_PATH_MAX];
+    const char *target = save_target(current_filename, resolved, sizeof(resolved));
+    if (write_file_atomic(target, err, sizeof(err)) != 0) {
+        snprintf(status_msg, sizeof(status_msg),
+                 "Save failed: %s. Nothing was written to '%s'.", err, current_filename);
+        return;
+    }
+
+    char swp_filename[QI_PATH_MAX + 8];
+    if (swap_name(current_filename, swp_filename, sizeof(swp_filename)))
         unlink(swp_filename);
-        is_modified = 0;
-        tracker_clear();
+    is_modified = 0;
+    tracker_clear();
 
-        struct stat st;
-        file_mtime = (stat(current_filename, &st) == 0) ? st.st_mtime : 0;
+    struct stat st;
+    file_mtime = (stat(current_filename, &st) == 0) ? st.st_mtime : 0;
 
-        if (create_backup) {
-            snprintf(status_msg, sizeof(status_msg), "Saved to '%s' (backup created: '%s.bak')", current_filename, current_filename);
-        } else {
-            snprintf(status_msg, sizeof(status_msg), "Saved successfully to '%s'!", current_filename);
-        }
+    if (create_backup) {
+        snprintf(status_msg, sizeof(status_msg), "Saved to '%s' (backup created: '%s.bak')", current_filename, current_filename);
     } else {
-        mvprintw(LINES - 1, 0, "Error: Could not save file! Press any key...");
-        clrtoeol(); refresh(); getch();
+        snprintf(status_msg, sizeof(status_msg), "Saved successfully to '%s'!", current_filename);
     }
 }
 
@@ -1439,8 +1543,8 @@ void save_as_file(void) {
     /* Clean old swap file if saving over previous file path */
     if (strcmp(current_filename, "untitled.txt") != 0) {
         char old_swp[QI_PATH_MAX + 8];
-        snprintf(old_swp, sizeof(old_swp), ".%s.swp", current_filename);
-        unlink(old_swp);
+        if (swap_name(current_filename, old_swp, sizeof(old_swp)))
+            unlink(old_swp);
     }
 
     snprintf(current_filename, sizeof(current_filename), "%s", path);
@@ -1454,13 +1558,24 @@ void save_as_file(void) {
 void auto_save(void) {
     if (read_only_mode) return;
     char swp_filename[QI_PATH_MAX + 8];
-    snprintf(swp_filename, sizeof(swp_filename), ".%s.swp", current_filename);
+    if (!swap_name(current_filename, swp_filename, sizeof(swp_filename))) return;
     FILE *fp = fopen(swp_filename, "w");
-    if (fp) {
-        for (int i = 0; i < line_count; i++)
-            fprintf(fp, "%s\n", lines[i]);
-        fclose(fp);
+    if (!fp) {
+        /* Recovery is off for this file. Say it once: a message every 50
+         * keystrokes would bury everything else on the row. */
+        if (!swap_write_told) {
+            snprintf(status_msg, sizeof(status_msg),
+                     "Could not write the recovery file: %s", strerror(errno));
+            swap_write_told = 1;
+        }
+        return;
     }
+    const char *eol = file_crlf ? "\r\n" : "\n";
+    for (int i = 0; i < line_count; i++) {
+        fputs(lines[i], fp);
+        fputs(eol, fp);
+    }
+    fclose(fp);
 }
 
 /* ---------- Bracket Matching ---------- */

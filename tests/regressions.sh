@@ -102,7 +102,8 @@ drawn() { [ -n "$(status | tr -d ' ')" ]; }
 # (fixtures below use 19 lines, so the gutter stays 2 digits wide)
 launch() { # $1 = extra environment, $2 = flags for qi, $3 = TERM for the editor
     $Q new-session -d -s t -x 120 -y 29 \
-        "cd $TMP && ${1:-} TERM=${3:-xterm-256color} $QI ${2:+$2 }buf.txt"
+        "cd $TMP && ${1:-} TERM=${3:-xterm-256color} $QI ${2:+$2 }buf.txt" \
+        || guard "could not start a session named t (one is still running)"
     await 15 drawn || guard "could not start $QI"
     settle
 }
@@ -111,13 +112,23 @@ launch() { # $1 = extra environment, $2 = flags for qi, $3 = TERM for the editor
 start() { stop; sh -c "$1" > "$TMP/buf.txt"; launch "${2:-}" "" "${3:-}"; }
 
 # Kill first: qi saves a modified buffer when its pane goes, and that write
-# would land on the fixture written next. Wait for the session to go.
+# would land on the fixture written next. Wait for the session to go, then for
+# the editor's own process: the pane disappears before its save has finished.
 stop() {
+    _pid=$($Q list-panes -t t -F '#{pane_pid}' 2>/dev/null)
     $Q kill-session -t t 2>/dev/null
     _i=0
     while $Q has-session -t t 2>/dev/null && [ "$_i" -lt 40 ]; do
         sleep 0.025; _i=$((_i + 1))
     done
+    # The pane's own process, not every editor on the machine: a leftover
+    # editor from another run has the same name and would never go away.
+    _i=0
+    if [ -n "${_pid:-}" ]; then
+        while kill -0 "$_pid" 2>/dev/null && [ "$_i" -lt 80 ]; do
+            sleep 0.025; _i=$((_i + 1))
+        done
+    fi
 }
 
 # The file's line $1, and the first line's length in bytes.
@@ -277,6 +288,10 @@ saved "undo restores the deleted character" "漢字かな"
 # released. Both are 1-based, and the text area starts at row 3 of the screen.
 click() { # $1 = 1-based screen row, $2 = 1-based column
     keys -l "$(printf '\033[<0;%d;%dM' "$2" "$1")"
+    # ncurses folds a press and a release closer together than its mouse
+    # interval into one "clicked" event, which qi does not act on; leave a gap
+    # as wide as a hand leaves between them.
+    sleep 0.2
     keys -l "$(printf '\033[<0;%d;%dm' "$2" "$1")"
 }
 screen_has() { screen | grep -c "$1" | tr -d ' '; }
@@ -821,6 +836,96 @@ check "a row that is no longer a continuation keeps no gutter number" 0 \
     "$(row 4 | cut -c1-2 | grep -c '[0-9]')"
 char 13                                    # save
 saved_len "the long line was never edited" 1 200
+
+# ---- 27. A save that cannot write leaves the old file alone --------------
+# The buffer goes to a temporary file in the same directory, which is renamed
+# into place, so a save either replaces the file whole or not at all. A
+# directory that refuses new files makes the write fail; the old code had
+# already truncated the file by then.
+mkdir -p "$TMP/locked"
+printf 'keep me\n' > "$TMP/locked/note.txt"
+chmod a-w "$TMP/locked"
+stop
+$Q new-session -d -s t -x 120 -y 29 \
+    "cd $TMP && TERM=xterm-256color $QI '$TMP/locked/note.txt'"
+await 15 drawn || guard "could not start $QI on a directory it cannot write"
+settle
+keys -l X
+char 13                                    # Ctrl+S
+says "a save that cannot write says why" "Save failed"
+check "the file on disk keeps its old bytes" "keep me" \
+    "$(sed -n 1p "$TMP/locked/note.txt" | tr -d '\012')"
+check "the buffer still counts as modified" 1 "$(row 1 | grep -c unsaved)"
+check "no temporary file is left behind" 1 "$(ls -A "$TMP/locked" | wc -l | tr -d ' ')"
+
+chmod u+w "$TMP/locked"
+char 13                                    # Ctrl+S
+says "the same save works once the directory allows it" "Saved successfully to"
+check "the edit landed and the file was replaced whole" "Xkeep me" \
+    "$(sed -n 1p "$TMP/locked/note.txt" | tr -d '\012')"
+check "the successful save left no temporary file" 1 \
+    "$(ls -A "$TMP/locked" | wc -l | tr -d ' ')"
+
+# ---- 28. The recovery file sits next to the file it belongs to ----------
+# The swap name was built from the whole path, so "sub/note.txt" looked for
+# ".sub/note.txt.swp" in a directory that does not exist: no recovery file was
+# ever written for a file in a subdirectory, and nothing said so.
+mkdir -p "$TMP/sub"
+printf 'fresh\n' > "$TMP/sub/note.txt"
+stop
+$Q new-session -d -s t -x 120 -y 29 \
+    "cd $TMP && TERM=xterm-256color $QI '$TMP/sub/note.txt'"
+await 15 drawn || guard "could not start $QI on a file in a subdirectory"
+settle
+swp_written() { [ -f "$TMP/sub/.note.txt.swp" ]; }
+# 50 edits is the auto-save mark, so type past it in one go.
+keys -l "0123456789012345678901234567890123456789012345678901234"
+if await 5 swp_written; then
+    printf 'ok   %s\n' "the recovery file is written next to its file"
+else
+    printf 'FAIL the recovery file was not written next to its file\n'
+    fails=$((fails + 1))
+fi
+check "no recovery file is written under a broken name" 0 \
+    "$(ls -A "$TMP" | grep -c '^\.sub')"
+
+# Kill the editor outright, so no save removes the swap file, then open the
+# file again: the work in the swap file must come back, marked as unsaved.
+# Ctrl+\ is not a signal here (qi runs raw), so the PID is what gets killed.
+# It is the pane's own process, not pgrep's first match: an editor leaked by
+# another check has the same name.
+kill -9 "$($Q list-panes -t t -F '#{pane_pid}')" 2>/dev/null
+await 5 gone || guard "the editor did not die after SIGKILL"
+stop
+$Q new-session -d -s t -x 120 -y 29 \
+    "cd $TMP && TERM=xterm-256color $QI '$TMP/sub/note.txt'"
+await 15 drawn || guard "could not start $QI again"
+says "the swap file is offered on the next open" "Recover?"
+keys -l y
+await 5 row_has_q 3 "0123456789"
+row_has "the recovered text is back on screen" 3 "0123456789"
+row_has "a recovered buffer counts as modified" 1 "unsaved"
+
+# ---- 29. A Windows file keeps its line endings --------------------------
+# The loader takes the \r off, and every save wrote a bare \n, so opening a
+# CRLF file and saving it rewrote every line without a word.
+cr_count() { tr -cd '\015' < "$TMP/buf.txt" | wc -c | tr -d ' '; }
+crlf_line() { sed -n "$1p" "$TMP/buf.txt" | tr -d '\015'; }
+
+start "printf 'one\r\ntwo\r\n'"
+keys -l X
+char 13                                    # Ctrl+S
+says "the CRLF file saves" "Saved successfully to"
+check "a CRLF file keeps its CRLF endings" 2 "$(cr_count)"
+check "and the edit is in the file" "Xone" "$(crlf_line 1)"
+check "no carriage return is left in the buffer text" 2 "$(sed -n '$=' "$TMP/buf.txt")"
+
+start "printf 'one\ntwo\n'"
+keys -l X
+char 13
+says "the LF file saves" "Saved successfully to"
+check "an LF file keeps bare LF endings" 0 "$(cr_count)"
+check "and the edit is in the file" "Xone" "$(crlf_line 1)"
 
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
