@@ -42,6 +42,9 @@ int main(void) {
     char *jsonc[] = { "{ \"a\": 1 }" };
     span_at("data.jsonc", jsonc, 1, 0, 7, 8, TOK_PREPROC,
             "JSON: a number");
+    char *jsonc_comment[] = { "// note" };
+    span_at("data.jsonc", jsonc_comment, 1, 0, 0, 7, TOK_COMMENT,
+            "JSON: a // comment, which is what a .jsonc file uses");
 
     char *yaml_key[] = { "name: qi" };
     span_at("conf.yml", yaml_key, 1, 0, 0, 4, TOK_PREPROC,

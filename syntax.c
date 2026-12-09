@@ -256,15 +256,15 @@ void syntax_scan(char **lines, int count) {
         for (int i = 0; i < count; i++) {
             in_block[i] = (char)inside;
             const char *p = lines[i];
-            while (*p) {
-                size_t left = strlen(p);
+            size_t left = strlen(p);
+            while (left > 0) {
                 if (!inside && left >= 4 && strncmp(p, "<!--", 4) == 0) {
-                    inside = 1; p += 4; continue;
+                    inside = 1; p += 4; left -= 4; continue;
                 }
                 if (inside && left >= 3 && strncmp(p, "-->", 3) == 0) {
-                    inside = 0; p += 3; continue;
+                    inside = 0; p += 3; left -= 3; continue;
                 }
-                p++;
+                p++; left--;
             }
         }
         return;
@@ -298,30 +298,17 @@ void syntax_scan(char **lines, int count) {
     }
 }
 
-/* SQL keywords are matched without regard to case. */
-static int match_keyword_ci(const char *line, int j, int len,
-                            const char **kws, int *kw_len_out) {
-    for (int k = 0; kws[k]; k++) {
-        int kl = (int)strlen(kws[k]);
-        if (j + kl > len) continue;
-        if (strncasecmp(line + j, kws[k], kl) != 0) continue;
-        if (j > 0 && (isalnum((unsigned char)line[j-1]) || line[j-1]=='_'))
-            continue;
-        char next = line[j + kl];
-        if (isalnum((unsigned char)next) || next == '_') continue;
-        *kw_len_out = kl;
-        return 1;
-    }
-    return 0;
-}
-
-/* ---------- helper: try to match a keyword at position j ---------- */
+/* ---------- helper: try to match a keyword at position j ----------
+ * ci matches without regard to case, which is what SQL needs: SELECT and
+ * select are the same word. */
 static int match_keyword(const char *line, int j, int len,
-                         const char **kws, int *kw_len_out) {
+                         const char **kws, int *kw_len_out, int ci) {
     for (int k = 0; kws[k]; k++) {
         int kl = (int)strlen(kws[k]);
         if (j + kl > len) continue;
-        if (strncmp(line + j, kws[k], kl) != 0) continue;
+        int same = ci ? strncasecmp(line + j, kws[k], kl) == 0
+                      : strncmp(line + j, kws[k], kl) == 0;
+        if (!same) continue;
         /* must not be preceded by an identifier character */
         if (j > 0 && (isalnum((unsigned char)line[j-1]) || line[j-1]=='_'))
             continue;
@@ -511,7 +498,7 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
             }
             /* Keywords and properties */
             int kl = 0;
-            if (match_keyword(line, j, len, kw_css, &kl)) {
+            if (match_keyword(line, j, len, kw_css, &kl, 0)) {
                 n = add_span(spans, n, j, j + kl, TOK_KEYWORD);
                 j += kl - 1; continue;
             }
@@ -549,7 +536,7 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
             }
             /* keyword */
             int kl = 0;
-            if (match_keyword(line, j, len, kws, &kl)) {
+            if (match_keyword(line, j, len, kws, &kl, 0)) {
                 n = add_span(spans, n, j, j+kl, TOK_KEYWORD);
                 j += kl - 1;
             }
@@ -574,7 +561,7 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
                 n=add_span(spans,n,s,j,TOK_STRING); in_str=0; j--; continue;
             }
             int kl=0;
-            if(match_keyword(line,j,len,kw_lua,&kl)){
+            if(match_keyword(line,j,len,kw_lua,&kl,0)){
                 n=add_span(spans,n,j,j+kl,TOK_KEYWORD); j+=kl-1;
             }
         }
@@ -594,7 +581,7 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
                 n=add_span(spans,n,s,j,TOK_STRING); in_str=0; j--; continue;
             }
             int kl=0;
-            if(match_keyword(line,j,len,kw_js,&kl)){
+            if(match_keyword(line,j,len,kw_js,&kl,0)){
                 n=add_span(spans,n,j,j+kl,TOK_KEYWORD); j+=kl-1;
             }
         }
@@ -651,7 +638,7 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
                 n=add_span(spans,n,s,j,TOK_PREPROC); j--; continue;
             }
             int kl=0;
-            if(match_keyword(line,j,len,kw_php,&kl)){
+            if(match_keyword(line,j,len,kw_php,&kl,0)){
                 n=add_span(spans,n,j,j+kl,TOK_KEYWORD); j+=kl-1; continue;
             }
         }
@@ -671,7 +658,7 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
                 n=add_span(spans,n,s,j,TOK_STRING); in_str=0; j--; continue;
             }
             int kl=0;
-            if(match_keyword(line,j,len,kw_rust,&kl)){
+            if(match_keyword(line,j,len,kw_rust,&kl,0)){
                 n=add_span(spans,n,j,j+kl,TOK_KEYWORD); j+=kl-1;
             }
         }
@@ -706,7 +693,7 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
                 j--; continue;
             }
             int kl = 0;
-            if (match_keyword(line, j, len, kw_json, &kl)) {
+            if (match_keyword(line, j, len, kw_json, &kl, 0)) {
                 n = add_span(spans, n, j, j + kl, TOK_KEYWORD);
                 j += kl - 1;
             }
@@ -765,7 +752,7 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
                 j--; continue;
             }
             int kl = 0;
-            if (match_keyword(line, j, len, kw_yaml, &kl)) {
+            if (match_keyword(line, j, len, kw_yaml, &kl, 0)) {
                 n = add_span(spans, n, j, j + kl, TOK_KEYWORD);
                 j += kl - 1;
             }
@@ -878,7 +865,7 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
                 j--; continue;
             }
             int kl = 0;
-            if (match_keyword(line, j, len, kw_go, &kl)) {
+            if (match_keyword(line, j, len, kw_go, &kl, 0)) {
                 n = add_span(spans, n, j, j + kl, TOK_KEYWORD);
                 j += kl - 1;
             }
@@ -926,7 +913,7 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
                 j--; continue;
             }
             int kl = 0;
-            if (match_keyword_ci(line, j, len, kw_sql, &kl)) {
+            if (match_keyword(line, j, len, kw_sql, &kl, 1)) {
                 n = add_span(spans, n, j, j + kl, TOK_KEYWORD);
                 j += kl - 1;
             }
@@ -989,7 +976,7 @@ int syntax_spans(int line_idx, const char *line, Span *spans) {
         }
         /* keyword */
         int kl=0;
-        if(match_keyword(line,j,len,kw_c,&kl)){
+        if(match_keyword(line,j,len,kw_c,&kl,0)){
             n=add_span(spans,n,j,j+kl,TOK_KEYWORD); j+=kl-1; continue;
         }
     }
