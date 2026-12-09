@@ -557,3 +557,6 @@
 
 ## v1.1.116
 - Commit `6bdb821`: 1.1.116: write the recovery file the way a save writes a file
+
+## v1.1.117
+- Commit `4f5f6e2`: 1.1.117: cut the wrapper the atomic write did not need
