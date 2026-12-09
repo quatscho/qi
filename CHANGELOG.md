@@ -545,3 +545,6 @@
 
 ## v1.1.112
 - Commit `b5132d7`: 1.1.112: build the help, about and command boxes again after a resize
+
+## v1.1.113
+- Commit `543784e`: 1.1.113: cut the repeated resize code out of the three popups
