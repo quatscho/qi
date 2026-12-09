@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.116 (2026)
+ * Version: 1.1.117 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -44,7 +44,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.116"
+#define VERSION "1.1.117"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -1354,10 +1354,11 @@ static const char *save_target(const char *path, char *resolved, size_t n) {
 /* Write every line to a temporary file beside the target, then rename it over
  * the target. The old file is left whole until the new one is complete, so a
  * full disk or a killed write cannot cut it short. 'trim' is the -t rule and
- * changes the buffer as it writes; the recovery file asks for 0, because it
- * must hold the text as it stands. Returns 0, or -1 with the reason in err. */
+ * changes the buffer as it writes; a save of a file asks for trim_trailing and
+ * the recovery file asks for 0, because it must hold the text as it stands.
+ * Returns 0, or -1 with the reason in err. A recovery file's name is longer
+ * than a path, which is why the temporary name has room for both. */
 static int write_lines_atomic(const char *path, int trim, char *err, size_t errsz) {
-    /* A recovery file's name is longer than a plain path: QI_PATH_MAX + 8. */
     char tmp[QI_PATH_MAX + 16];
     if (strlen(path) + 7 >= sizeof(tmp)) {
         snprintf(err, errsz, "the path is too long");
@@ -1418,11 +1419,6 @@ static int write_lines_atomic(const char *path, int trim, char *err, size_t errs
         return -1;
     }
     return 0;
-}
-
-/* The save path: the file keeps the -t rule. */
-static int write_file_atomic(const char *path, char *err, size_t errsz) {
-    return write_lines_atomic(path, trim_trailing, err, errsz);
 }
 
 void load_file(const char *filename) {
@@ -1571,7 +1567,7 @@ static int save_to(const char *name) {
     char err[128];
     char resolved[QI_PATH_MAX];
     const char *target = save_target(name, resolved, sizeof(resolved));
-    if (write_file_atomic(target, err, sizeof(err)) != 0) {
+    if (write_lines_atomic(target, trim_trailing, err, sizeof(err)) != 0) {
         snprintf(status_msg, sizeof(status_msg),
                  "Save failed: %s. Nothing was written to '%s'.", err, name);
         return 0;
@@ -1636,23 +1632,20 @@ void save_as_file(void) {
         swap_remove(old_name);
 }
 
-/* The recovery file is written the way a save is: to a temporary file beside
- * it, then renamed over it. A crash or a full disk during the write then
- * leaves the recovery file that was already there whole, where opening it with
- * "w" cut it short first and the next open offered that piece as the work. */
+/* The recovery file is written the way a save is, so a write that fails leaves
+ * the last complete one whole instead of a cut-short piece of the work. */
 void auto_save(void) {
     if (read_only_mode) return;
-    char swp_filename[QI_PATH_MAX + 8];
+    char swp_filename[QI_PATH_MAX + 8], err[128];
     if (!swap_name(current_filename, swp_filename, sizeof(swp_filename))) return;
-    char err[128];
-    if (write_lines_atomic(swp_filename, 0, err, sizeof(err)) != 0) {
-        /* Recovery is off for this file. Say it once: a message every 50
-         * keystrokes would bury everything else on the row. */
-        if (!swap_write_told) {
-            snprintf(status_msg, sizeof(status_msg),
-                     "Could not write the recovery file: %s", err);
-            swap_write_told = 1;
-        }
+    /* 0: the recovery file never trims, whatever -t says. */
+    if (write_lines_atomic(swp_filename, 0, err, sizeof(err)) == 0) return;
+    /* Recovery is off for this file. Say it once: a message every 50
+     * keystrokes would bury everything else on the row. */
+    if (!swap_write_told) {
+        snprintf(status_msg, sizeof(status_msg),
+                 "Could not write the recovery file: %s", err);
+        swap_write_told = 1;
     }
 }
 
