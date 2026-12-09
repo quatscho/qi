@@ -536,3 +536,6 @@
 
 ## v1.1.109
 - Commit `c06ddb8`: 1.1.109: highlight JSON, YAML, HTML/XML, Go and SQL
+
+## v1.1.110
+- Commit `ea31b89`: 1.1.110: one keyword matcher, and a linear HTML comment scan
