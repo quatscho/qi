@@ -1097,6 +1097,30 @@ check "the save removed the old recovery file" 0 \
     "$([ -f "$TMP/sa/.note.txt.swp" ] && echo 1 || echo 0)"
 chmod u+w "$TMP/sa/locked"
 
+# ---- 35. A recovery write that cannot start keeps the old swap whole ------
+# auto_save() opened the swap with "w", which cut the old one short before it
+# wrote anything, so a write that failed left a piece of the work that the
+# next open offered as the whole of it. The swap goes to a temporary file
+# beside it now, and over it only when that file is complete.
+mkdir -p "$TMP/as"
+printf 'disk line\n' > "$TMP/as/note.txt"
+stop
+$Q new-session -d -s t -x 120 -y 29 \
+    "cd $TMP && TERM=xterm-256color $QI '$TMP/as/note.txt'"
+await 15 drawn || guard "could not start $QI for a recovery write"
+settle
+keys -l "$(printf 'x%.0s' $(seq 50))"      # the 50th edit writes the swap
+check "the 50th edit writes the recovery file" 60 \
+    "$(wc -c < "$TMP/as/.note.txt.swp" | tr -d ' ')"
+chmod a-w "$TMP/as"                        # no new file in this directory
+keys -l "$(printf 'y%.0s' $(seq 50))"      # so this write cannot start
+says "a recovery write that cannot start says why" "Could not write the recovery file"
+check "the old recovery file is still whole" 60 \
+    "$(wc -c < "$TMP/as/.note.txt.swp" | tr -d ' ')"
+check "and it holds none of the keys the failed write had" 0 \
+    "$(grep -c y "$TMP/as/.note.txt.swp")"
+chmod u+w "$TMP/as"
+
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
     exit 1
