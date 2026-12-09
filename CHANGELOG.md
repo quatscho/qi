@@ -542,3 +542,6 @@
 
 ## v1.1.111
 - Commit `345b4bc`: 1.1.111: bring the view back to the cursor when the window is resized
+
+## v1.1.112
+- Commit `b5132d7`: 1.1.112: build the help, about and command boxes again after a resize
