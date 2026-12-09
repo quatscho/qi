@@ -17,3 +17,4 @@ review the change with fresh eyes and commit it with the tarball regenerated.
 - [x] 11. Save truncated the file before writing it, and checked nothing — 1.1.106 (`81f554e`)
 - [x] 12. The recovery file was never written for a file in a subdirectory — 1.1.106 (`81f554e`)
 - [x] 13. Saving a Windows file rewrote every line ending — 1.1.106 (`81f554e`)
+- [x] 14. A prompt or the help window ignored SIGTERM, so a killed session left an editor behind — 1.1.107 (`33ba112`)

@@ -527,3 +527,6 @@
 
 ## v1.1.106
 - Commit `81f554e`: 1.1.106: make saves atomic, put the swap file beside its file, keep CRLF
+
+## v1.1.107
+- Commit `33ba112`: 1.1.107: let a prompt or a popup leave when its terminal goes
