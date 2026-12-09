@@ -1121,6 +1121,114 @@ check "and it holds none of the keys the failed write had" 0 \
     "$(grep -c y "$TMP/as/.note.txt.swp")"
 chmod u+w "$TMP/as"
 
+# ---- 36. A second session on the same file writes no recovery file --------
+# One recovery file per file, so two sessions on that file wrote the same name:
+# the second put its text over the first one's, and a crash then left whichever
+# wrote last. The session that opens the file first owns it now, and the second
+# one says so and writes no recovery file.
+stop
+mkdir -p "$TMP/two"
+printf 'disk line\n' > "$TMP/two/note.txt"
+$Q kill-session -t b 2>/dev/null
+# A second editor needs its own readers: the helpers above speak to session t.
+b_screen() { $Q capture-pane -p -t b 2>/dev/null; }
+b_status() { b_screen | tail -1; }
+b_drawn() { [ -n "$(b_status | tr -d ' ')" ]; }
+b_has() { b_status | grep -qF -- "$1"; }
+b_settle() { # wait for session b's screen to hold still for three samples
+    _p=$(b_screen); _same=0; _i=0
+    while [ "$_i" -lt 600 ]; do
+        _n=$(b_screen)
+        if [ "$_n" = "$_p" ]; then
+            _same=$((_same + 1))
+            [ "$_same" -ge 3 ] && return 0
+        else
+            _same=0; _p=$_n
+        fi
+        _i=$((_i + 1))
+    done
+    return 1
+}
+$Q new-session -d -s t -x 120 -y 29 \
+    "cd $TMP && TERM=xterm-256color $QI '$TMP/two/note.txt'"
+await 15 drawn || guard "could not start $QI for the shared-file check"
+settle
+keys -l "$(printf 'a%.0s' $(seq 50))"      # the 50th edit writes the swap
+check "the first session writes the recovery file" 60 \
+    "$(wc -c < "$TMP/two/.note.txt.swp" | tr -d ' ')"
+$Q new-session -d -s b -x 120 -y 29 \
+    "cd $TMP && TERM=xterm-256color $QI '$TMP/two/note.txt'"
+await 15 b_drawn || guard "could not start the second $QI session"
+b_settle
+if await 6 b_has 'Swap file detected'; then
+    printf 'ok   %s\n' "the second session is offered that recovery file"
+else
+    printf 'FAIL %s\n       status: %s\n' \
+        "the second session is offered that recovery file" "$(b_status)"
+    fails=$((fails + 1))
+fi
+$Q send-keys -t b n                       # it is the live session's text
+b_settle
+if await 6 b_has 'open in another qi session'; then
+    printf 'ok   %s\n' "the second session says another session has the file"
+else
+    printf 'FAIL %s\n       status: %s\n' \
+        "the second session says another session has the file" "$(b_status)"
+    fails=$((fails + 1))
+fi
+$Q send-keys -t b -l "$(printf 'b%.0s' $(seq 50))"
+b_settle
+check "the second session writes no recovery file" 0 \
+    "$(grep -c b "$TMP/two/.note.txt.swp")"
+check "the first session's recovery file is untouched" 60 \
+    "$(wc -c < "$TMP/two/.note.txt.swp" | tr -d ' ')"
+$Q kill-session -t b 2>/dev/null
+stop
+
+# ---- 37. A read-only session that starts editing takes the lock too -------
+# A file opened with -r takes no lock, because read-only writes no recovery
+# file. F3 turns that session into an editing one, and its recovery write then
+# had no lock behind it: it landed on the file of a session that owned it.
+# auto_save() takes the lock when it holds none, and says so once.
+stop
+mkdir -p "$TMP/ro"
+printf 'disk line\n' > "$TMP/ro/note.txt"
+$Q kill-session -t b 2>/dev/null
+# Session b's readers are the ones section 36 defines; this is the missing one.
+b_lacks() { ! b_status | grep -qF -- "$1"; }
+$Q new-session -d -s t -x 120 -y 29 \
+    "cd $TMP && TERM=xterm-256color $QI '$TMP/ro/note.txt'"
+await 15 drawn || guard "could not start $QI for the read-only check"
+settle
+keys -l "$(printf 'a%.0s' $(seq 50))"      # the session that owns the file
+check "the owning session writes the recovery file" 60 \
+    "$(wc -c < "$TMP/ro/.note.txt.swp" | tr -d ' ')"
+$Q new-session -d -s b -x 120 -y 29 \
+    "cd $TMP && TERM=xterm-256color $QI -r '$TMP/ro/note.txt'"
+await 15 b_drawn || guard "could not start the read-only $QI session"
+b_settle
+$Q send-keys -t b F3                      # read-only off: it can edit now
+b_settle
+$Q send-keys -t b -l "$(printf 'c%.0s' $(seq 50))"
+b_settle
+if await 6 b_has 'open in another qi session'; then
+    printf 'ok   %s\n' "a session that leaves read-only warns before it writes"
+else
+    printf 'FAIL %s\n       status: %s\n' \
+        "a session that leaves read-only warns before it writes" "$(b_status)"
+    fails=$((fails + 1))
+fi
+check "it writes no recovery file" 0 "$(grep -c c "$TMP/ro/.note.txt.swp")"
+check "and the owning session's recovery file is untouched" 60 \
+    "$(wc -c < "$TMP/ro/.note.txt.swp" | tr -d ' ')"
+await 9 b_lacks 'open in another qi session' || guard "the warning never expired"
+$Q send-keys -t b -l "$(printf 'd%.0s' $(seq 50))"
+b_settle
+check "the warning is said once, not at every recovery write" 0 \
+    "$(b_status | grep -c 'open in another qi session')"
+$Q kill-session -t b 2>/dev/null
+stop
+
 if [ "$fails" -ne 0 ]; then
     echo "check: $fails failure(s)" >&2
     exit 1

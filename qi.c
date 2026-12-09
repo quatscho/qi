@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.117 (2026)
+ * Version: 1.1.119 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -18,6 +18,7 @@
 #include <ncurses.h>
 #include <termios.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <time.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -44,7 +45,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.117"
+#define VERSION "1.1.119"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -1326,6 +1327,65 @@ static void swap_remove(const char *file) {
         unlink(swp);
 }
 
+/* One session per file. A file has one recovery file, so two sessions on that
+ * file wrote the same name: the second put its text over the first one's, and a
+ * crash then left whichever wrote last. A lock file beside the recovery file
+ * says which session owns the file: the first one to open it takes the lock,
+ * and a session that finds it taken writes no recovery file and says so. The
+ * lock has a file of its own because the recovery file is renamed over on every
+ * write, and a lock belongs to the file it sits on, not to the name. */
+static int session_lock_fd = -1;
+static char session_lock_path[QI_PATH_MAX + 16];
+static int session_owner = 1;   /* 1 = this session may write the recovery file */
+static int session_told = 0;    /* the warning about another session was said */
+
+/* Drop this session's lock. The name goes while the lock is still held: a
+ * session that started between the two steps would otherwise lock a file about
+ * to be removed, and the next one would take a new file of that name. */
+static void session_unlock(void) {
+    if (session_lock_fd < 0) return;
+    unlink(session_lock_path);
+    close(session_lock_fd);
+    session_lock_fd = -1;
+    session_lock_path[0] = '\0';
+}
+
+/* Take the lock for 'file'. Returns 1 when this session holds it, 0 when
+ * another one does. A lock that cannot be made at all also answers 1: there is
+ * nothing to compare then, and recovery carries on as it did before. */
+static int session_lock(const char *file) {
+    char name[QI_PATH_MAX + 16];
+    /* Room for ".lock" after the recovery file's own name. */
+    if (!swap_name(file, name, sizeof(name) - 5)) return 1;
+    strcat(name, ".lock");
+    if (session_lock_fd >= 0 && strcmp(name, session_lock_path) == 0) return 1;
+    session_unlock();
+    int fd = open(name, O_RDWR | O_CREAT, 0600);
+    if (fd < 0) return 1;
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    if (fcntl(fd, F_SETLK, &fl) != 0) {
+        close(fd);
+        return 0;
+    }
+    session_lock_fd = fd;
+    snprintf(session_lock_path, sizeof(session_lock_path), "%s", name);
+    return 1;
+}
+
+/* Settle who owns the file, and say once when it is another session: the
+ * warning comes before this one writes anything to the shared recovery file,
+ * and a message at every 50th keystroke would bury everything else. */
+static void claim_file(const char *file) {
+    session_owner = session_lock(file);
+    if (session_owner || session_told) return;
+    snprintf(status_msg, sizeof(status_msg),
+             "This file is open in another qi session: no recovery file for this one.");
+    session_told = 1;
+}
+
 /* Is the recovery file newer than the file it belongs to? Only then does it
  * hold work the file has not got: a swap left by an old crash, after the file
  * was saved again, would take the newer text away from the save that follows
@@ -1438,6 +1498,7 @@ void load_file(const char *filename) {
     char swp_filename[QI_PATH_MAX + 8];
     int recovered = 0;
     swap_write_told = 0;
+    session_told = 0;
     if (!read_only_mode && swap_name(filename, swp_filename, sizeof(swp_filename))
         && swap_is_newer(filename, swp_filename)
         && access(swp_filename, R_OK) == 0) {
@@ -1450,6 +1511,10 @@ void load_file(const char *filename) {
             snprintf(status_msg, sizeof(status_msg), "Recovered from swap file.");
         }
     }
+
+    /* The recovery file belongs to one session. Read-only writes none, so it
+     * takes no lock and leaves the file to the session that can write. */
+    if (!read_only_mode) claim_file(filename);
 
     for (int i = 0; i < line_count; i++) { free(lines[i]); lines[i] = NULL; }
     line_count = 0;
@@ -1630,12 +1695,24 @@ void save_as_file(void) {
      * would offer this text back as if it were that file's own work. */
     if (strcmp(old_name, "untitled.txt") != 0)
         swap_remove(old_name);
+
+    /* A new name is a new file to own: when another session has it, this one
+     * writes no recovery file for it, and that is worth saying here. */
+    session_told = 0;
+    claim_file(current_filename);
 }
 
 /* The recovery file is written the way a save is, so a write that fails leaves
  * the last complete one whole instead of a cut-short piece of the work. */
 void auto_save(void) {
     if (read_only_mode) return;
+    /* A file opened with -r takes no lock, because read-only writes no recovery
+     * file, and F3 can turn that session into an editing one. Take the lock
+     * here rather than write a shared file that nobody owns, and take it again
+     * while it is missing, so a session can have the file once the other one
+     * has gone. No recovery file for a session that does not own the file. */
+    if (session_lock_fd < 0) claim_file(current_filename);
+    if (!session_owner) return;
     char swp_filename[QI_PATH_MAX + 8], err[128];
     if (!swap_name(current_filename, swp_filename, sizeof(swp_filename))) return;
     /* 0: the recovery file never trims, whatever -t says. */
@@ -3807,6 +3884,7 @@ int main(int argc, char *argv[]) {
         }
     } else {
         strcpy(current_filename, "untitled.txt");
+        if (!read_only_mode) claim_file(current_filename);
     }
 
     struct timespec last_input_time = {0, 0};
@@ -4166,6 +4244,7 @@ int main(int argc, char *argv[]) {
     for (int i = 0; i < line_count; i++) free(lines[i]);
     free(lines);
 
+    session_unlock();
     restore_terminal();
     return 0;
 }
