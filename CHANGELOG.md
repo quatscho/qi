@@ -539,3 +539,6 @@
 
 ## v1.1.110
 - Commit `ea31b89`: 1.1.110: one keyword matcher, and a linear HTML comment scan
+
+## v1.1.111
+- Commit `345b4bc`: 1.1.111: bring the view back to the cursor when the window is resized
