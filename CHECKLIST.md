@@ -23,3 +23,4 @@ review the change with fresh eyes and commit it with the tarball regenerated.
 - [x] 17. A resize left the help, about and command boxes at the size they were built with — 1.1.112 (`b5132d7`)
 - [x] 18. The popup resize code repeated itself, and section 32 repeated its own checks — 1.1.113 (`543784e`)
 - [x] 19. A recovery file older than its file was offered, and a failed Save As removed the old recovery file and the old name — 1.1.114 (`0da1238`)
+- [x] 20. The 1.1.114 fix repeated its swap-name step twice and opened the recovery file twice — 1.1.115 (`4882475`)

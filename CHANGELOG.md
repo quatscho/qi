@@ -551,3 +551,6 @@
 
 ## v1.1.114
 - Commit `0da1238`: 1.1.114: stop a stale recovery file and a failed Save As from taking good text
+
+## v1.1.115
+- Commit `4882475`: 1.1.115: cut the repeated swap-file code out of the 1.1.114 fix
