@@ -530,3 +530,6 @@
 
 ## v1.1.107
 - Commit `33ba112`: 1.1.107: let a prompt or a popup leave when its terminal goes
+
+## v1.1.108
+- Commit `8ff43b9`: 1.1.108: fold the prompt signal check into one function
