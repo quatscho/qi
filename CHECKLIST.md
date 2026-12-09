@@ -14,3 +14,6 @@ review the change with fresh eyes and commit it with the tarball regenerated.
 - [x] 8. Search is forward-only, case-blind, not whole-word, and cannot repeat — 1.1.102 (`662ae01`)
 - [x] 9. Paths are silently truncated at 256 bytes — current_filename, prompts and .swp names — 1.1.103
 - [x] 10. No horizontal no-wrap mode — qi always hard-wraps long lines — 1.1.104
+- [x] 11. Save truncated the file before writing it, and checked nothing — 1.1.106 (`81f554e`)
+- [x] 12. The recovery file was never written for a file in a subdirectory — 1.1.106 (`81f554e`)
+- [x] 13. Saving a Windows file rewrote every line ending — 1.1.106 (`81f554e`)

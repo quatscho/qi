@@ -524,3 +524,6 @@
 
 ## v1.1.105
 - Commit `bd40213`: 1.1.105: size the status message for two whole paths
+
+## v1.1.106
+- Commit `81f554e`: 1.1.106: make saves atomic, put the swap file beside its file, keep CRLF
