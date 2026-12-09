@@ -554,3 +554,6 @@
 
 ## v1.1.115
 - Commit `4882475`: 1.1.115: cut the repeated swap-file code out of the 1.1.114 fix
+
+## v1.1.116
+- Commit `6bdb821`: 1.1.116: write the recovery file the way a save writes a file

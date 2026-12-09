@@ -24,3 +24,4 @@ review the change with fresh eyes and commit it with the tarball regenerated.
 - [x] 18. The popup resize code repeated itself, and section 32 repeated its own checks — 1.1.113 (`543784e`)
 - [x] 19. A recovery file older than its file was offered, and a failed Save As removed the old recovery file and the old name — 1.1.114 (`0da1238`)
 - [x] 20. The 1.1.114 fix repeated its swap-name step twice and opened the recovery file twice — 1.1.115 (`4882475`)
+- [x] 21. The recovery file was cut short before it was written, so a failed write left a piece of the work — 1.1.116 (`6bdb821`)
