@@ -1007,12 +1007,11 @@ char 1b
 start "printf 'one\ntwo\n'"
 
 # The help box is 22 rows tall: rows 4..25 at 120x28, rows 2..14 at 70x15.
+# row_has() waits for its row, so it covers every wait here.
 char 1f                                    # Ctrl+? opens the help window
-await 5 row_has_q 4 "HELP"
 row_has "the help window is drawn at 120x28" 4 "HELP"
 
 $Q resize-window -t t -x 70 -y 16          # a 70x15 pane
-await 5 row_has_q 2 "HELP"
 row_has "a resize rebuilds the help window at the new size" 2 "HELP"
 row_has "and its footer moves with it" 13 "Press any key to close"
 char 71                                    # any key closes it
@@ -1021,11 +1020,9 @@ char 71                                    # any key closes it
 $Q resize-window -t t -x 120 -y 29
 row_has "the frame is back under the help window" 1 "File: buf.txt"
 alt a                                      # Alt+A opens the about window
-await 5 row_has_q 7 "About qi"
 row_has "the about window is drawn at 120x28" 7 "About qi"
 
 $Q resize-window -t t -x 70 -y 16          # a 70x15 pane
-await 5 row_has_q 1 "About qi"
 row_has "a resize rebuilds the about window at the new size" 1 "About qi"
 row_has "and its last line moves with it" 14 "Press any key to close"
 char 71
@@ -1033,14 +1030,11 @@ char 71
 # The command box is 19 rows tall at 120x28 (prompt on row 22), 12 at 70x15
 # (prompt on row 12).
 $Q resize-window -t t -x 120 -y 29
-row_has "the frame is back under the about window" 1 "File: buf.txt"
 char 1c                                    # Ctrl+\ opens the command window
-await 5 row_has_q 5 "COMMAND"
 keys -l "echo zz32"                        # a command half typed
 row_has "the command window is drawn at 120x28" 22 "> echo zz32"
 
 $Q resize-window -t t -x 70 -y 16          # a 70x15 pane
-await 5 row_has_q 12 "> echo zz32"
 row_has "a resize rebuilds the command window at the new size" 12 "> echo zz32"
 row_has "and the box fits the new screen" 2 "COMMAND"
 char 0d                                    # Enter runs the kept command

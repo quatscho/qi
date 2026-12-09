@@ -1,7 +1,7 @@
 /*
  * qi - A Lightweight Terminal Text Editor
  * Author: Christopher Camacho
- * Version: 1.1.112 (2026)
+ * Version: 1.1.113 (2026)
  * License: GPL version 3
  *
  * A minimalist, ncurses-based text editor featuring dynamic line counting,
@@ -44,7 +44,7 @@
 #define PASTE_GAP_MS 4.0 /* keys closer together than this are one paste */
 #define STATUS_MSG_TTL_MS 4000 /* how long a status message holds the row */
 #define STATUS_TICK_MS 500     /* wake interval while one is up, so it expires */
-#define VERSION "1.1.112"
+#define VERSION "1.1.113"
 #define TAB_STOP 8             /* a tab runs to the next multiple of this */
 
 /* Modified arrows that some terminals report as codes ncurses exposes
@@ -637,6 +637,14 @@ static void redraw_after_resize(void) {
     clear();
     keep_cursor_in_view(0);
     draw_screen();
+}
+
+/* The size changed under a popup.  Its window was built from the old LINES and
+ * COLS, so drop it and paint the frame at the new size; the caller builds the
+ * box again. */
+static void popup_after_resize(WINDOW *w) {
+    delwin(w);
+    redraw_after_resize();
 }
 
 /* With the wrap off the view scrolls sideways instead of down: keep the cursor
@@ -2683,17 +2691,13 @@ static char *run_command(const char *cmd, size_t *out_len) {
 
 /* A variant of prompt_input() that draws the prompt inside a WINDOW * on the
  * given row, rather than on the stdscr status bar.  Supports backspace, ESC,
- * Enter, and the same whole-sequence UTF-8 reader as prompt_input().  Returns
- * 1 if the user confirmed, 0 if they pressed ESC, and -1 if the window was
- * resized: the caller owns the window, so it must build it again, and buf
- * still holds what was typed so the caller can offer it anew. */
+ * Enter, and the same whole-sequence UTF-8 reader as prompt_input().  Text
+ * already in buf is offered again.  Returns 1 if the user confirmed, 0 if they
+ * pressed ESC, and -1 if the window was resized: the window belongs to the
+ * caller, so only the caller can build it again at the new size. */
 static int prompt_input_win(WINDOW *w, int row, int col, int max_w,
                             const char *prompt, char *buf, size_t buf_size) {
-    /* Text already in buf is offered again, which is how the command window
-     * keeps the command that was on screen when the size changed. */
-    size_t pre = strlen(buf);
-    if (pre > buf_size - 1) pre = buf_size - 1;
-    int idx = (int)pre;   /* byte length of buf */
+    int idx = (int)strlen(buf);   /* byte length of buf */
     int plen = (int)strlen(prompt);
     /* Visible field width — stays strictly inside the border.
      * col is the left margin (e.g. 2), so the field must end before
@@ -2734,10 +2738,7 @@ static int prompt_input_win(WINDOW *w, int row, int col, int max_w,
 
     while (idx < (int)buf_size - 1) {
         int ch = wait_key(w);
-        /* The box this prompt lives in belongs to the caller.  A resize
-         * leaves it the wrong size, so the caller must build it again;
-         * -1 says so, and no other return value does. */
-        if (ch == KEY_RESIZE) return -1;
+        if (ch == KEY_RESIZE) return -1;   /* buf keeps what was typed */
         if (ch == 27) {
             /* Drain any escape sequence */
             nodelay(w, TRUE);
@@ -2914,8 +2915,7 @@ cmd_build:                     /* also reached again when the size changes */
                                          "> ", new_cmd, sizeof(new_cmd));
         if (confirmed < 0) {       /* the size changed under the prompt */
             snprintf(typed, sizeof(typed), "%s", new_cmd);
-            delwin(cw);
-            redraw_after_resize();
+            popup_after_resize(cw);
             goto cmd_build;
         }
         typed[0] = '\0';           /* the text is used or dropped now */
@@ -2938,8 +2938,7 @@ cmd_build:                     /* also reached again when the size changes */
                 wrefresh(cw);
                 int got = prompt_input_win(cw, 4, 2, inner_w, "add: ", path, sizeof(path));
                 if (got < 0) {
-                    delwin(cw);
-                    redraw_after_resize();
+                    popup_after_resize(cw);
                     goto cmd_build;
                 }
                 if (got && path[0]) {
@@ -2958,8 +2957,7 @@ cmd_build:                     /* also reached again when the size changes */
                 wrefresh(cw);
                 int got = prompt_input_win(cw, 4, 2, inner_w, "msg: ", msg, sizeof(msg));
                 if (got < 0) {
-                    delwin(cw);
-                    redraw_after_resize();
+                    popup_after_resize(cw);
                     goto cmd_build;
                 }
                 if (got && msg[0]) {
@@ -3027,8 +3025,7 @@ cmd_build:                     /* also reached again when the size changes */
 
             int k = wait_key(cw);
             if (k == KEY_RESIZE) {
-                delwin(cw);        /* and built again at the new size */
-                redraw_after_resize();
+                popup_after_resize(cw);
                 goto cmd_build;
             }
             if (k == KEY_UP   || k == 'k') { if (scroll > 0) scroll--; }
@@ -3067,45 +3064,43 @@ cmd_done:
 
 void show_about_window(void) {
     for (;;) {                     /* built again when the window is resized */
-    int height = 15;
-    int width = 60;
-    if (height > LINES) height = LINES;
-    if (width > COLS)   width  = COLS;
-    int start_y = (LINES - height) / 2;
-    int start_x = (COLS - width) / 2;
+        int height = 15;
+        int width = 60;
+        if (height > LINES) height = LINES;
+        if (width > COLS)   width  = COLS;
+        int start_y = (LINES - height) / 2;
+        int start_x = (COLS - width) / 2;
 
-    WINDOW *about_win = newwin(height, width, start_y, start_x);
-    if (!about_win) return;
-    box(about_win, 0, 0);
+        WINDOW *about_win = newwin(height, width, start_y, start_x);
+        if (!about_win) return;
+        box(about_win, 0, 0);
 
-    wattron(about_win, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
-    mvwprintw(about_win, 0, (width - 10) / 2, " About qi ");
-    wattroff(about_win, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
+        wattron(about_win, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
+        mvwprintw(about_win, 0, (width - 10) / 2, " About qi ");
+        wattroff(about_win, COLOR_PAIR(PAIR_YELLOW) | A_BOLD);
 
-    mvwprintw(about_win, 2, 4, "qi - A Lightweight Text Editor");
-    mvwprintw(about_win, 3, 4, "Version %s", VERSION);
+        mvwprintw(about_win, 2, 4, "qi - A Lightweight Text Editor");
+        mvwprintw(about_win, 3, 4, "Version %s", VERSION);
 
-    mvwprintw(about_win, 5, 4, "A lightweight, terminal-based text editor built for");
-    mvwprintw(about_win, 6, 4, "speed, low footprint, and simple keyboard workflows.");
+        mvwprintw(about_win, 5, 4, "A lightweight, terminal-based text editor built for");
+        mvwprintw(about_win, 6, 4, "speed, low footprint, and simple keyboard workflows.");
 
-    mvwprintw(about_win, 8, 4, "License: GNU General Public License v3.0 (GPLv3)");
-    mvwprintw(about_win, 9, 4, "Repository: https://github.com/quatscho/qi");
+        mvwprintw(about_win, 8, 4, "License: GNU General Public License v3.0 (GPLv3)");
+        mvwprintw(about_win, 9, 4, "Repository: https://github.com/quatscho/qi");
 
-    wattron(about_win, A_DIM);
-    mvwprintw(about_win, 11, 4, "(c) 2026, Christopher Camacho");
-    wattroff(about_win, A_DIM);
+        wattron(about_win, A_DIM);
+        mvwprintw(about_win, 11, 4, "(c) 2026, Christopher Camacho");
+        wattroff(about_win, A_DIM);
 
-    wattron(about_win, COLOR_PAIR(PAIR_YELLOW));
-    mvwprintw(about_win, 13, (width - 29) / 2, "Press any key to close...");
-    wattroff(about_win, COLOR_PAIR(PAIR_YELLOW));
+        wattron(about_win, COLOR_PAIR(PAIR_YELLOW));
+        mvwprintw(about_win, 13, (width - 29) / 2, "Press any key to close...");
+        wattroff(about_win, COLOR_PAIR(PAIR_YELLOW));
 
-    wrefresh(about_win);
+        wrefresh(about_win);
 
-    int ch = wait_key(about_win);
-
-    delwin(about_win);
-    if (ch != KEY_RESIZE) break;
-    redraw_after_resize();
+        int ch = wait_key(about_win);
+        if (ch != KEY_RESIZE) { delwin(about_win); break; }
+        popup_after_resize(about_win);
     }
 
     touchwin(stdscr);
@@ -3176,8 +3171,8 @@ void show_help_window(void) {
     };
     int total = (int)(sizeof(entries) / sizeof(entries[0]));
 
-        int win_h, win_w, inner_h, start_y, start_x;
-    int scroll = 0;
+    int win_h, win_w, inner_h, start_y, start_x;
+    int scroll = 0;            /* kept across a rebuild */
     WINDOW *hw;
 
 help_build:                    /* also reached again when the size changes */
@@ -3196,8 +3191,7 @@ help_build:                    /* also reached again when the size changes */
         box(hw, 0, 0);
 
         {
-            char title[32];
-            snprintf(title, sizeof(title), " HELP ");
+            const char *title = " HELP ";
             int tlen = (int)strlen(title);
             int tx = (win_w - tlen) / 2;
             mvwaddch(hw, 0, tx - 1,    ACS_RTEE);
@@ -3252,8 +3246,7 @@ help_build:                    /* also reached again when the size changes */
 
         int ch = wait_key(hw);
         if (ch == KEY_RESIZE) {
-            delwin(hw);        /* and built again at the new size */
-            redraw_after_resize();
+            popup_after_resize(hw);
             goto help_build;
         }
         if (ch == KEY_UP   || ch == 'k') { if (scroll > 0) scroll--; }
